@@ -24,7 +24,7 @@ export interface UserPreferences {
 }
 
 const PREFS_KEY = 'pianolite:prefs:v1';
-const CURRENT_PREFS_VERSION = 3;
+const CURRENT_PREFS_VERSION = 4;
 const CUSTOM_SONGS_KEY = 'pianolite:custom-songs:v1';
 
 interface StoredSongRecord {
@@ -46,7 +46,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   playMode: 'guided',
   songVersion: 'highlight',
   scoreStyle: 'timeline',
-  keyboardLayout: 'standard',
+  keyboardLayout: 'simple7',
   labelMode: 'jianpu',
   dimUnusedBlackKeys: true,
   showPcHints: true,
@@ -77,6 +77,9 @@ export function loadPreferences(): UserPreferences {
     }
     if (prevVersion < 3) {
       merged.sustainEnabled = true;
+    }
+    if (prevVersion < 4) {
+      merged.keyboardLayout = 'simple7';
     }
     merged.prefsVersion = CURRENT_PREFS_VERSION;
     return merged;

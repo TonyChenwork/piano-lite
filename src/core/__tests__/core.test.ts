@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { computeReleaseStartTime } from '../audioEngine';
 import { buildInteractiveChordRoll, parseChordSymbol } from '../chords';
 import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImporter';
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
 import { PcKeyboardController, midiToPcKeyHint } from '../pcKeyboard';
+import { DualPlayheadController } from '../playheadTracker';
 import { PointerPianoController } from '../pointerEngine';
 import {
   buildSongTimeline,
@@ -395,5 +397,46 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
       expect(resolved?.measureIndex).toBe(a.measureIndex);
       expect(resolved?.leftPct).toBeCloseTo(Math.max(0.5, a.leftPct), 2);
     }
+    // Verify default keyboard layout is simple7, realistic ±0.22s tail-snap release, and DualPlayheadController
+    expect(DEFAULT_PREFS.keyboardLayout).toBe('simple7');
+
+    // Tail Snap Window (±0.22s): genuine short tap stays short; release within final 0.22s smoothly snaps to targetEnd
+    expect(computeReleaseStartTime(0.4, 1.7, 0.22)).toBeCloseTo(0.4, 4);
+    expect(computeReleaseStartTime(1.55, 1.7, 0.22)).toBeCloseTo(1.7, 4);
+    expect(computeReleaseStartTime(1.85, 1.7, 0.22)).toBeCloseTo(1.85, 4);
+
+    // Dual playhead: rubber-band wait ahead + hysteresis anti-flicker emerald merge
+    const dual = new DualPlayheadController();
+    let snap = dual.reset(0, 1000);
+    expect(snap.active).toBe(false);
+
+    // User hits first note at t=0, next target at t=1.0s
+    snap = dual.onUserHitStep(0, 1.0, 1000, 0.6);
+    expect(snap.active).toBe(true);
+    expect(snap.isMerged).toBe(true);
+
+    // Brief divergence (50ms) stays merged due to 180ms anti-flicker hysteresis
+    snap = dual.tick(1050, 1, 0.6, 20);
+    expect(snap.isMerged).toBe(true);
+
+    // After >180ms divergence far from target, smoothly splits into Red + Blue
+    for (let t = 1100; t <= 1400; t += 50) {
+      snap = dual.tick(t, 1, 0.6, 20);
+    }
+    expect(snap.isMerged).toBe(false);
+
+    // As Red approaches Blue at t=1.0s, smoothly merges into Emerald Green
+    for (let t = 1450; t <= 2000; t += 50) {
+      snap = dual.tick(t, 1, 0.6, 20);
+    }
+    expect(snap.isMerged).toBe(true);
+    expect(snap.mergeFactor).toBeGreaterThan(0.5);
+
+    // If user pauses for several seconds, Red smoothly caps ahead (~1.5 beats) and waits
+    for (let t = 2050; t <= 5000; t += 50) {
+      snap = dual.tick(t, 1, 0.6, 20);
+    }
+    expect(snap.redWaiting).toBe(true);
+    expect(snap.redTimeSec).toBeLessThanOrEqual(1.0 + 0.6 * 1.6 + 0.02);
   });
 });

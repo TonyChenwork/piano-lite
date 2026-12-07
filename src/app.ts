@@ -9,6 +9,7 @@ import {
   type KeyboardWindow,
 } from './core/notes';
 import { midiToPcKeyHint, PcKeyboardController } from './core/pcKeyboard';
+import { DualPlayheadController, type DualPlayheadSnapshot } from './core/playheadTracker';
 import { PointerPianoController } from './core/pointerEngine';
 import {
   buildSongTimeline,
@@ -79,8 +80,11 @@ export class PianoLiteApp {
   private demoActiveNoteEl: HTMLElement | null = null;
   private demoActiveMidis = new Set<number>();
   private currentTimeline: SongTimeline;
+  private dualPlayhead = new DualPlayheadController();
   private playheadEl: HTMLElement | null = null;
   private playheadMeasureIdx = -1;
+  private redPlayheadEl: HTMLElement | null = null;
+  private redPlayheadMeasureIdx = -1;
   private guidedGlideRafId: number | null = null;
 
   // Tap Tempo calibration
@@ -241,7 +245,7 @@ export class PianoLiteApp {
           const ev = this.currentTimeline.events[this.currentStepIndex];
           const speed = Math.max(0.25, this.prefs.tempoMultiplier);
           if (ev) {
-            guidedMinHoldSec = Math.max(0.22, Math.min(1.4, ev.durationSec / speed));
+            guidedMinHoldSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
           }
         }
       }
@@ -489,9 +493,26 @@ export class PianoLiteApp {
       this.playheadEl = null;
     }
     this.playheadMeasureIdx = -1;
+    if (this.redPlayheadEl) {
+      this.redPlayheadEl.remove();
+      this.redPlayheadEl = null;
+    }
+    this.redPlayheadMeasureIdx = -1;
   }
 
-  private mountPlayhead(measureIndex: number, leftPct: number, mode: 'guided' | 'demo'): void {
+  private clearRedPlayhead(): void {
+    if (this.redPlayheadEl) {
+      this.redPlayheadEl.remove();
+      this.redPlayheadEl = null;
+    }
+    this.redPlayheadMeasureIdx = -1;
+  }
+
+  private mountPlayhead(
+    measureIndex: number,
+    leftPct: number,
+    mode: 'guided' | 'demo' | 'merged',
+  ): void {
     if (this.prefs.scoreStyle !== 'timeline') {
       this.clearPlayhead();
       return;
@@ -506,6 +527,7 @@ export class PianoLiteApp {
       this.playheadEl.className = 'score-playhead';
     }
     this.playheadEl.classList.toggle('is-demo', mode === 'demo');
+    this.playheadEl.classList.toggle('is-merged', mode === 'merged');
 
     if (this.playheadMeasureIdx !== measureIndex || this.playheadEl.parentElement !== trackEl) {
       trackEl.appendChild(this.playheadEl);
@@ -519,14 +541,92 @@ export class PianoLiteApp {
     this.playheadEl.style.left = `${clampedPct.toFixed(2)}%`;
   }
 
+  private mountRedPlayhead(
+    measureIndex: number,
+    leftPct: number,
+    opacity: number,
+    waiting: boolean,
+  ): void {
+    if (this.prefs.scoreStyle !== 'timeline' || opacity <= 0.02) {
+      if (this.redPlayheadEl) {
+        this.redPlayheadEl.style.opacity = '0';
+      }
+      return;
+    }
+
+    const measureEl = this.measureElements.get(measureIndex);
+    const trackEl = measureEl?.querySelector<HTMLElement>('.measure-track');
+    if (!trackEl) return;
+
+    if (!this.redPlayheadEl) {
+      this.redPlayheadEl = document.createElement('div');
+      this.redPlayheadEl.className = 'score-playhead is-pacer-red';
+    }
+    this.redPlayheadEl.classList.toggle('is-waiting', waiting);
+
+    if (this.redPlayheadMeasureIdx !== measureIndex || this.redPlayheadEl.parentElement !== trackEl) {
+      trackEl.appendChild(this.redPlayheadEl);
+      this.redPlayheadMeasureIdx = measureIndex;
+    }
+
+    const clampedPct = Math.max(0.5, Math.min(99.5, leftPct));
+    this.redPlayheadEl.style.left = `${clampedPct.toFixed(2)}%`;
+    this.redPlayheadEl.style.opacity = opacity.toFixed(3);
+  }
+
   private renderPlayheadAtTime(songTimeSec: number, mode: 'guided' | 'demo'): void {
     if (this.prefs.scoreStyle !== 'timeline') {
       this.clearPlayhead();
       return;
     }
+    if (mode === 'demo') {
+      this.clearRedPlayhead();
+    }
     const pos = resolvePlayheadFromAnchors(this.currentTimeline.noteAnchors, songTimeSec);
     if (!pos) return;
     this.mountPlayhead(pos.measureIndex, pos.leftPct, mode);
+  }
+
+  private renderDualPlayheadSnapshot(snap: DualPlayheadSnapshot): void {
+    if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+      this.clearPlayhead();
+      return;
+    }
+    const anchors = this.currentTimeline.noteAnchors;
+    if (anchors.length === 0) {
+      this.clearPlayhead();
+      return;
+    }
+
+    const userPos = resolvePlayheadFromAnchors(anchors, snap.userTimeSec);
+    if (!userPos) return;
+
+    if (!snap.active || this.completed) {
+      this.clearRedPlayhead();
+      this.mountPlayhead(userPos.measureIndex, userPos.leftPct, 'guided');
+      return;
+    }
+
+    const redPos = resolvePlayheadFromAnchors(anchors, snap.redTimeSec);
+    const mf = snap.mergeFactor;
+    const isVisualMerged = mf >= 0.45;
+
+    let displayUserPct = userPos.leftPct;
+    if (redPos && redPos.measureIndex === userPos.measureIndex && mf > 0.02) {
+      // Subtle magnetic pull when fusing into Emerald Green
+      displayUserPct = userPos.leftPct + (redPos.leftPct - userPos.leftPct) * mf * 0.18;
+    }
+    this.mountPlayhead(userPos.measureIndex, displayUserPct, isVisualMerged ? 'merged' : 'guided');
+
+    if (redPos) {
+      let displayRedPct = redPos.leftPct;
+      if (redPos.measureIndex === userPos.measureIndex && mf > 0.01) {
+        displayRedPct = redPos.leftPct + (displayUserPct - redPos.leftPct) * mf;
+      }
+      const baseOpacity = snap.redWaiting ? 0.45 : 0.86;
+      const redOpacity = baseOpacity * (1 - mf);
+      this.mountRedPlayhead(redPos.measureIndex, displayRedPct, redOpacity, snap.redWaiting);
+    }
   }
 
   private snapPlayheadToGuidedStep(): void {
@@ -540,21 +640,24 @@ export class PianoLiteApp {
       this.clearPlayhead();
       return;
     }
+    const curTime = this.completed
+      ? this.currentTimeline.totalDurationSec
+      : (anchors[this.currentStepIndex]?.startSec ?? 0);
+    const snap = this.dualPlayhead.reset(curTime, performance.now());
     if (this.completed) {
+      this.clearRedPlayhead();
       const last = anchors[anchors.length - 1];
-      this.mountPlayhead(last.measureIndex, Math.min(99.5, last.leftPct + 10), 'guided');
+      this.mountPlayhead(last.measureIndex, Math.min(99.5, last.leftPct + 10), 'merged');
       return;
     }
-    const cur = anchors[this.currentStepIndex] ?? anchors[0];
-    this.mountPlayhead(cur.measureIndex, cur.leftPct, 'guided');
+    this.renderDualPlayheadSnapshot(snap);
   }
 
   /**
-   * After hitting note `fromStepIdx`, smoothly glides the ultra-thin playhead at real song tempo
-   * from `fromStepIdx`'s exact anchor to `toStepIdx`'s exact anchor and locks onto its left edge!
+   * Advances the Blue user cursor smoothly to `toStepIdx` and drives the 60fps Red standard pacer
+   * with rubber-band waiting (~1.5 beats lead cap) and smooth magnetic Emerald Green merging.
    */
   private startGuidedPlayheadGlide(fromStepIdx: number, toStepIdx: number): void {
-    this.stopGuidedPlayheadGlide();
     if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
       this.clearPlayhead();
       return;
@@ -562,32 +665,42 @@ export class PianoLiteApp {
     const anchors = this.currentTimeline.noteAnchors;
     const fromAnchor = anchors[fromStepIdx];
     const toAnchor = anchors[toStepIdx];
-    if (!fromAnchor || !toAnchor || toAnchor.startSec <= fromAnchor.startSec + 0.025) {
+    if (!fromAnchor || !toAnchor) {
       this.snapPlayheadToGuidedStep();
       return;
     }
 
-    const t0 = fromAnchor.startSec;
-    const t1 = toAnchor.startSec;
-    const startWallMs = performance.now();
-    const speed = Math.max(0.25, this.prefs.tempoMultiplier);
-    const tick = (nowMs: number) => {
-      if (this.demoPlaying || this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
-        this.guidedGlideRafId = null;
-        return;
-      }
-      const elapsedSongSec = ((nowMs - startWallMs) / 1000) * speed;
-      const t = t0 + elapsedSongSec;
-      if (t >= t1) {
-        this.mountPlayhead(toAnchor.measureIndex, toAnchor.leftPct, 'guided');
-        this.guidedGlideRafId = null;
-        return;
-      }
-      this.renderPlayheadAtTime(t, 'guided');
+    const nowMs = performance.now();
+    const snap = this.dualPlayhead.onUserHitStep(
+      fromAnchor.startSec,
+      toAnchor.startSec,
+      nowMs,
+      this.currentTimeline.beatSecAt1x,
+    );
+    this.renderDualPlayheadSnapshot(snap);
+
+    if (this.guidedGlideRafId === null) {
+      const tick = (tMs: number) => {
+        if (
+          this.demoPlaying ||
+          this.completed ||
+          this.prefs.scoreStyle !== 'timeline' ||
+          this.prefs.playMode !== 'guided'
+        ) {
+          this.guidedGlideRafId = null;
+          return;
+        }
+        const nextSnap = this.dualPlayhead.tick(
+          tMs,
+          this.prefs.tempoMultiplier,
+          this.currentTimeline.beatSecAt1x,
+          this.currentTimeline.totalDurationSec,
+        );
+        this.renderDualPlayheadSnapshot(nextSnap);
+        this.guidedGlideRafId = window.requestAnimationFrame(tick);
+      };
       this.guidedGlideRafId = window.requestAnimationFrame(tick);
-    };
-    this.mountPlayhead(fromAnchor.measureIndex, fromAnchor.leftPct, 'guided');
-    this.guidedGlideRafId = window.requestAnimationFrame(tick);
+    }
   }
 
   private handleDemoTimeUpdate(songTimeAt1x: number | null): void {
@@ -939,6 +1052,7 @@ export class PianoLiteApp {
         this.pointerCtrl.releaseAll();
         this.pcKeyCtrl.releaseAll();
         this.stopDemo();
+        this.stopGuidedPlayheadGlide();
       }
     });
 

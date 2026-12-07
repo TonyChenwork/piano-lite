@@ -31,7 +31,29 @@ const SAMPLE_MAP: SampleSpec[] = [
 interface ActiveVoice {
   stop: (releaseSec?: number, immediate?: boolean) => void;
   startedAt: number;
-  minHoldUntil: number;
+  targetEndAt: number;
+}
+
+/**
+ * Pure helper for the realistic Tail Snap Window (±0.22s):
+ * - If user releases within `snapWindowSec` BEFORE `targetEndAt`, smoothly finishes the remaining tiny tail
+ *   (eliminates choppy finger-lift gaps on long repeated notes like Moonlight Sonata 2 -> 2).
+ * - If user genuinely taps much shorter (`remaining > snapWindowSec`), respects their short release immediately
+ *   so the instrument feels 100% real and never fake!
+ * - If user holds past `targetEndAt`, releases smoothly right on lift.
+ */
+export function computeReleaseStartTime(
+  nowSec: number,
+  targetEndAt: number,
+  snapWindowSec = 0.22,
+  immediate = false,
+): number {
+  if (immediate || targetEndAt <= 0) return nowSec;
+  const remaining = targetEndAt - nowSec;
+  if (remaining > 0 && remaining <= snapWindowSec) {
+    return targetEndAt;
+  }
+  return nowSec;
 }
 
 export type AudioEngineState = 'idle' | 'loading' | 'ready' | 'fallback';
@@ -155,7 +177,7 @@ export class PianoAudioEngine {
     this.onStateChange?.(this.state, loaded, SAMPLE_MAP.length);
   }
 
-  noteOn(midi: number, velocity = 0.85, minHoldSec = 0): void {
+  noteOn(midi: number, velocity = 0.85, targetDurationSec = 0): void {
     // Synchronously trigger unlock if user tapped before preload
     if (!this.ctx) {
       void this.ensureUnlocked();
@@ -172,14 +194,14 @@ export class PianoAudioEngine {
     const existing = this.activeVoices.get(midi);
     if (existing && existing.length >= 2) {
       const oldest = existing.shift();
-      oldest?.stop(0.18, true);
+      oldest?.stop(0.16, true);
     }
 
-    const clampedHold = Math.max(0, Math.min(2.0, minHoldSec));
+    const clampedTarget = Math.max(0, Math.min(2.6, targetDurationSec));
     const nearest = this.findNearestSample(midi);
     const voice = nearest
-      ? this.playSampledVoice(midi, nearest.midi, nearest.buffer, velocity, clampedHold)
-      : this.playFallbackSynthVoice(midi, velocity, clampedHold);
+      ? this.playSampledVoice(midi, nearest.midi, nearest.buffer, velocity, clampedTarget)
+      : this.playFallbackSynthVoice(midi, velocity, clampedTarget);
 
     const list = this.activeVoices.get(midi) ?? [];
     list.push(voice);
@@ -187,9 +209,8 @@ export class PianoAudioEngine {
   }
 
   noteOff(midi: number): void {
-    // Warm concert half-pedal tail when sustain is on (2.1s) so lyrical passages never cut off;
-    // generous acoustic legato tail (0.85s) even when sustain is off so finger lifts stay seamless.
-    const releaseSec = this.sustainPedal ? 2.1 : 0.85;
+    // Warm concert half-pedal tail when sustain is on (1.65s); clean acoustic legato (0.75s) when off.
+    const releaseSec = this.sustainPedal ? 1.65 : 0.75;
     this.releaseVoicesForMidi(midi, releaseSec, false);
   }
 
@@ -227,7 +248,7 @@ export class PianoAudioEngine {
 
       const voice: ActiveVoice = {
         startedAt: when,
-        minHoldUntil: releaseAt,
+        targetEndAt: releaseAt,
         stop: (fade = 0.08) => {
           const t = this.ctx?.currentTime ?? when;
           try {
@@ -332,11 +353,11 @@ export class PianoAudioEngine {
     sampleMidi: number,
     buffer: AudioBuffer,
     velocity: number,
-    minHoldSec = 0,
+    targetDurationSec = 0,
   ): ActiveVoice {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const minHoldUntil = now + minHoldSec;
+    const targetEndAt = targetDurationSec > 0 ? now + targetDurationSec : 0;
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
@@ -354,11 +375,11 @@ export class PianoAudioEngine {
     source.start(now);
 
     let stopped = false;
-    const stop = (releaseSec = 0.85, immediate = false) => {
+    const stop = (releaseSec = 0.75, immediate = false) => {
       if (stopped) return;
       stopped = true;
       const t = ctx.currentTime;
-      const fadeStart = immediate ? t : Math.max(t, minHoldUntil);
+      const fadeStart = computeReleaseStartTime(t, targetEndAt, 0.22, immediate);
       try {
         gain.gain.cancelScheduledValues(t);
         const current = Math.max(0.0001, gain.gain.value);
@@ -375,13 +396,13 @@ export class PianoAudioEngine {
       }
     };
 
-    return { stop, startedAt: now, minHoldUntil };
+    return { stop, startedAt: now, targetEndAt };
   }
 
-  private playFallbackSynthVoice(midi: number, velocity: number, minHoldSec = 0): ActiveVoice {
+  private playFallbackSynthVoice(midi: number, velocity: number, targetDurationSec = 0): ActiveVoice {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const minHoldUntil = now + minHoldSec;
+    const targetEndAt = targetDurationSec > 0 ? now + targetDurationSec : 0;
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
 
     const osc1 = ctx.createOscillator();
@@ -422,7 +443,7 @@ export class PianoAudioEngine {
       if (stopped) return;
       stopped = true;
       const t = ctx.currentTime;
-      const fadeStart = immediate ? t : Math.max(t, minHoldUntil);
+      const fadeStart = computeReleaseStartTime(t, targetEndAt, 0.22, immediate);
       try {
         gain.gain.cancelScheduledValues(t);
         const current = Math.max(0.0001, gain.gain.value);
@@ -435,7 +456,7 @@ export class PianoAudioEngine {
       }
     };
 
-    return { stop, startedAt: now, minHoldUntil };
+    return { stop, startedAt: now, targetEndAt };
   }
 
   private createWarmHallImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
