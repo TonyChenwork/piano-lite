@@ -350,7 +350,14 @@ export function parseMidiArrayBuffer(
       (a, b) => a.startTick - b.startTick || b.midi - a.midi,
     );
 
-    const melodyNotes: { midi: number; startSec: number; durationSec: number; startTick: number; endTick: number }[] = [];
+    const melodyNotes: {
+      midi: number;
+      startSec: number;
+      lastRollSec: number;
+      durationSec: number;
+      startTick: number;
+      endTick: number;
+    }[] = [];
     const rawAccompanimentNotes: { midi: number; startSec: number; durationSec: number }[] = [];
 
     for (const n of sortedNotes) {
@@ -359,24 +366,42 @@ export function parseMidiArrayBuffer(
       const durationSec = Math.max(0.08, endSec - startSec);
 
       const prev = melodyNotes[melodyNotes.length - 1];
-      if (prev && Math.abs(startSec - prev.startSec) < 0.035) {
-        if (n.midi > prev.midi) {
-          rawAccompanimentNotes.push({
-            midi: prev.midi,
-            startSec: prev.startSec,
-            durationSec: prev.durationSec,
-          });
-          prev.midi = n.midi;
-          prev.durationSec = Math.max(prev.durationSec, durationSec);
-        } else {
-          rawAccompanimentNotes.push({ midi: n.midi, startSec, durationSec });
+      if (prev) {
+        const dtFromPrev = startSec - prev.lastRollSec;
+        const totalRollSpan = startSec - prev.startSec;
+        const prevEndSec = prev.startSec + prev.durationSec;
+        const isSimultaneous = totalRollSpan < 0.042;
+        // Detect rolled arpeggio chords (e.g. 3–5 note 39ms harp rolls like Castle in the Sky's 2-3-5-7):
+        // consecutive notes start within 95ms (total roll <= 220ms), sustain together as a chord, and
+        // either ascend to the top voice or release together. Lower rolled notes move to accompaniment!
+        const isRolledChord =
+          dtFromPrev < 0.095 &&
+          totalRollSpan < 0.22 &&
+          prevEndSec > startSec + 0.12 &&
+          (n.midi > prev.midi || Math.abs(prevEndSec - endSec) < 0.12);
+
+        if (isSimultaneous || isRolledChord) {
+          if (n.midi > prev.midi) {
+            rawAccompanimentNotes.push({
+              midi: prev.midi,
+              startSec: prev.lastRollSec,
+              durationSec: Math.max(0.08, prevEndSec - prev.lastRollSec),
+            });
+            prev.midi = n.midi;
+            prev.durationSec = Math.max(prev.durationSec, endSec - prev.startSec);
+            prev.endTick = Math.max(prev.endTick, n.endTick);
+          } else {
+            rawAccompanimentNotes.push({ midi: n.midi, startSec, durationSec });
+          }
+          prev.lastRollSec = startSec;
+          continue;
         }
-        continue;
       }
 
       melodyNotes.push({
         midi: n.midi,
         startSec,
+        lastRollSec: startSec,
         durationSec,
         startTick: n.startTick,
         endTick: n.endTick,

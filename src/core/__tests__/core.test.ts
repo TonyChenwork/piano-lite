@@ -388,6 +388,15 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(endPos?.measureIndex).toBe(sunny.measures.length - 1);
     expect(endPos?.progress).toBe(1);
 
+    // Verify rolled arpeggio chords (e.g. Castle in the Sky's 39ms 2-3-5-7 harp rolls) are cleanly
+    // separated so only the top singing melody stays playable while lower rolled notes move to accompaniment
+    const sky = BUILTIN_SONGS.find((s) => s.id === 'castle-in-the-sky')!;
+    for (let i = 1; i < sky.playableSteps.length; i++) {
+      const dt = (sky.playableSteps[i].exactStartSec ?? 0) - (sky.playableSteps[i - 1].exactStartSec ?? 0);
+      expect(dt).toBeGreaterThanOrEqual(0.095);
+    }
+    expect(sky.midiAccompaniment?.length ?? 0).toBeGreaterThan(100);
+
     // Verify note-anchored playhead stays 100% locked even after sparse gap bars (e.g. "约会 デート" bar 6 -> 7)
     const dateSong = BUILTIN_SONGS.find((s) => s.id === 'date-your-name')!;
     const dateTl = buildSongTimeline(dateSong);
