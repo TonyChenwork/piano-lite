@@ -1,187 +1,124 @@
 /**
- * Dual-Cursor Pacing & Magnetic Merge State Machine (Timeline Guided Mode)
+ * Plan A — Serene Single-Needle Gentle Glide & On-Beat Emerald Glow
  *
- * - Blue Cursor: User's current target note position (glides smoothly 110ms on each correct hit; never jumps on wrong keys).
- * - Red Cursor: Real-time standard tempo pacer ("coach") that starts on the user's first note and softly decelerates
- *   to wait ~1.5 beats ahead if the user pauses or hesitates.
- * - Magnetic Merge -> Emerald Green: When Red and Blue are within ±0.24s, they smoothly pull together into one
- *   serene Emerald Green needle; a generous hysteresis band (0.40s + 180ms debounce) completely eliminates red/green flicker.
+ * - Only ONE ultra-thin hairline cursor (zero red chasing line, zero rush pressure, zero jumping).
+ * - After pressing note A, the needle glides smoothly at exact song tempo from A's left edge
+ *   to the next target note B's left edge, then stops quietly right at B waiting for you.
+ * - If you press B right as the needle arrives (within ±0.26s), the needle softly glows
+ *   Apple Emerald Green to reward your steady rhythm; pausing at B gently fades it back to Apple Blue.
  */
 
-export interface DualPlayheadSnapshot {
-  /** Whether the Red pacer has started (becomes true after the user hits their first note) */
-  active: boolean;
-  /** User Blue cursor position in 1× song seconds (smoothly eased) */
-  userTimeSec: number;
-  /** Standard Red tempo pacer position in 1× song seconds */
-  redTimeSec: number;
-  /** Continuous magnetic merge factor in [0, 1] (0 = separated Red+Blue, 1 = merged Emerald Green) */
-  mergeFactor: number;
-  /** Logical hysteresis merged state */
-  isMerged: boolean;
-  /** True when Red pacer has reached its lead cap and is softly waiting for the user */
-  redWaiting: boolean;
+export interface GuidedPlayheadSnapshot {
+  /** Current 1× song timestamp for anchor-locked rendering */
+  timeSec: number;
+  /** True when the user hit the recent note on beat (soft Apple Emerald Green glow) */
+  onBeat: boolean;
+  /** True while actively gliding from previous note toward next target note */
+  gliding: boolean;
 }
 
-export class DualPlayheadController {
-  private active = false;
-  private userDisplayTimeSec = 0;
-  private userAnimStartTimeSec = 0;
-  private userTargetTimeSec = 0;
-  private userAnimStartMs = 0;
-  private readonly userSlideDurationMs = 110;
+export class GuidedPlayheadController {
+  private currentTimeSec = 0;
+  private startTimeSec = 0;
+  private targetTimeSec = 0;
+  private glideStartMs = 0;
+  private expectedArrivalMs = 0;
+  private arrivedAtTarget = true;
+  private hasStarted = false;
+  private onBeat = false;
+  private onBeatUntilMs = 0;
 
-  private redTimeSec = 0;
-  private lastTickMs = 0;
-  private redWaiting = false;
+  private readonly onBeatWindowMs = 260;
 
-  private isMerged = false;
-  private mergeFactor = 0;
-  private divergedSinceMs: number | null = null;
-
-  private readonly enterMergeSec = 0.24;
-  private readonly exitMergeSec = 0.40;
-  private readonly exitDebounceMs = 180;
-  private readonly mergeEaseRate = 5.5; // ~180ms full magnetic transition
-
-  reset(initialTimeSec: number, nowMs = 0): DualPlayheadSnapshot {
-    this.active = false;
-    this.userDisplayTimeSec = initialTimeSec;
-    this.userAnimStartTimeSec = initialTimeSec;
-    this.userTargetTimeSec = initialTimeSec;
-    this.userAnimStartMs = nowMs;
-    this.redTimeSec = initialTimeSec;
-    this.lastTickMs = nowMs;
-    this.redWaiting = false;
-    this.isMerged = false;
-    this.mergeFactor = 0;
-    this.divergedSinceMs = null;
+  reset(stepTimeSec: number, nowMs = 0): GuidedPlayheadSnapshot {
+    this.currentTimeSec = stepTimeSec;
+    this.startTimeSec = stepTimeSec;
+    this.targetTimeSec = stepTimeSec;
+    this.glideStartMs = nowMs;
+    this.expectedArrivalMs = nowMs;
+    this.arrivedAtTarget = true;
+    this.hasStarted = false;
+    this.onBeat = false;
+    this.onBeatUntilMs = 0;
     return this.getSnapshot();
   }
 
   /**
-   * Called ONLY when the user presses the correct note and advances from `hitStepTimeSec` -> `nextStepTimeSec`.
-   * Wrong keys never call this, so the cursors remain calm and flicker-free.
+   * Called ONLY when the user presses the correct note (`hitTimeSec` -> `nextTimeSec`).
+   * Never jumps backwards; smoothly glides forward at real song speed and waits gently at `nextTimeSec`.
    */
   onUserHitStep(
-    hitStepTimeSec: number,
-    nextStepTimeSec: number,
-    nowMs: number,
-    beatSecAt1x: number,
-  ): DualPlayheadSnapshot {
-    if (!this.active) {
-      this.active = true;
-      this.redTimeSec = hitStepTimeSec;
-      this.lastTickMs = nowMs;
-      this.redWaiting = false;
-      this.userDisplayTimeSec = hitStepTimeSec;
-      this.userAnimStartTimeSec = hitStepTimeSec;
-      this.userTargetTimeSec = nextStepTimeSec;
-      this.userAnimStartMs = nowMs;
-      this.isMerged = true;
-      this.mergeFactor = 1;
-      this.divergedSinceMs = null;
-      return this.getSnapshot();
-    }
-
-    const maxLagSec = Math.max(0.75, Math.min(1.5, beatSecAt1x * 1.6));
-
-    // If Red was waiting ahead (user paused) or drifted far ahead, resync smoothly to the note just played
-    if (this.redWaiting || this.redTimeSec > hitStepTimeSec + maxLagSec * 0.65) {
-      this.redTimeSec = hitStepTimeSec;
-      this.redWaiting = false;
-    } else if (hitStepTimeSec - this.redTimeSec > maxLagSec) {
-      // User rushed far ahead of Red: softly pull Red closer so it stays visible within 1.5 beats
-      this.redTimeSec = hitStepTimeSec - maxLagSec;
-    }
-
-    this.userAnimStartTimeSec = this.userDisplayTimeSec;
-    this.userTargetTimeSec = nextStepTimeSec;
-    this.userAnimStartMs = nowMs;
-    this.lastTickMs = nowMs;
-    return this.getSnapshot();
-  }
-
-  tick(
+    hitTimeSec: number,
+    nextTimeSec: number,
     nowMs: number,
     speed: number,
-    beatSecAt1x: number,
-    totalDurationSec: number,
-  ): DualPlayheadSnapshot {
+  ): GuidedPlayheadSnapshot {
     const safeSpeed = Math.max(0.25, speed);
-    const dtWallSec =
-      this.lastTickMs > 0 ? Math.max(0, Math.min(0.1, (nowMs - this.lastTickMs) / 1000)) : 0;
-    this.lastTickMs = nowMs;
 
-    // 1. Ease Blue user cursor smoothly toward current target note
-    const elapsedSlide = nowMs - this.userAnimStartMs;
-    if (elapsedSlide >= this.userSlideDurationMs || this.userSlideDurationMs <= 0) {
-      this.userDisplayTimeSec = this.userTargetTimeSec;
+    if (this.hasStarted) {
+      const timingErrorMs = Math.abs(nowMs - this.expectedArrivalMs);
+      if (timingErrorMs <= this.onBeatWindowMs) {
+        this.onBeat = true;
+        // Keep emerald glow serene through the upcoming note interval (never flickers!)
+        const nextGapMs = Math.max(0, ((nextTimeSec - hitTimeSec) / safeSpeed) * 1000);
+        this.onBeatUntilMs = nowMs + Math.max(420, nextGapMs + 340);
+      } else {
+        this.onBeat = false;
+        this.onBeatUntilMs = 0;
+      }
     } else {
-      const p = Math.max(0, Math.min(1, elapsedSlide / this.userSlideDurationMs));
-      const eased = 1 - Math.pow(1 - p, 3);
-      this.userDisplayTimeSec =
-        this.userAnimStartTimeSec + (this.userTargetTimeSec - this.userAnimStartTimeSec) * eased;
+      this.hasStarted = true;
+      this.onBeat = false;
+      this.onBeatUntilMs = 0;
     }
 
-    // 2. Advance Red standard tempo pacer with graceful rubber-band deceleration ~1.5 beats ahead
-    if (this.active) {
-      const maxLeadSec = Math.max(0.75, Math.min(1.5, beatSecAt1x * 1.6));
-      const leadCap = Math.min(Math.max(totalDurationSec, this.userTargetTimeSec), this.userTargetTimeSec + maxLeadSec);
-      const distToCap = leadCap - this.redTimeSec;
+    this.startTimeSec = hitTimeSec;
+    this.currentTimeSec = hitTimeSec;
+    this.targetTimeSec = Math.max(hitTimeSec, nextTimeSec);
+    this.glideStartMs = nowMs;
 
-      if (distToCap <= 0.015) {
-        this.redTimeSec = leadCap;
-        this.redWaiting = true;
-      } else {
-        // Gentle brake in the final 0.35s before cap so waiting feels natural, never abrupt
-        const brakeZone = 0.35;
-        const speedFactor = distToCap < brakeZone ? Math.max(0.18, distToCap / brakeZone) : 1;
-        this.redTimeSec = Math.min(leadCap, this.redTimeSec + dtWallSec * safeSpeed * speedFactor);
-        this.redWaiting = leadCap - this.redTimeSec <= 0.03;
-      }
-
-      // 3. Hysteresis merge/split evaluation (real wall-clock seconds for consistent human feel at all speeds)
-      const realDeltaSec = Math.abs(this.redTimeSec - this.userTargetTimeSec) / safeSpeed;
-      if (!this.isMerged) {
-        if (realDeltaSec <= this.enterMergeSec) {
-          this.isMerged = true;
-          this.divergedSinceMs = null;
-        }
-      } else {
-        if (realDeltaSec <= this.exitMergeSec) {
-          this.divergedSinceMs = null;
-        } else {
-          if (this.divergedSinceMs === null) {
-            this.divergedSinceMs = nowMs;
-          } else if (nowMs - this.divergedSinceMs >= this.exitDebounceMs) {
-            this.isMerged = false;
-            this.divergedSinceMs = null;
-          }
-        }
-      }
-
-      // 4. Smooth magnetic merge interpolation [0..1]
-      const targetMerge = this.isMerged ? 1 : 0;
-      const step = dtWallSec * this.mergeEaseRate;
-      if (this.mergeFactor < targetMerge) {
-        this.mergeFactor = Math.min(targetMerge, this.mergeFactor + step);
-      } else if (this.mergeFactor > targetMerge) {
-        this.mergeFactor = Math.max(targetMerge, this.mergeFactor - step);
-      }
+    const gapSec1x = Math.max(0, this.targetTimeSec - this.startTimeSec);
+    const gapWallMs = (gapSec1x / safeSpeed) * 1000;
+    this.expectedArrivalMs = nowMs + gapWallMs;
+    this.arrivedAtTarget = gapSec1x <= 0.015;
+    if (this.arrivedAtTarget) {
+      this.currentTimeSec = this.targetTimeSec;
     }
 
     return this.getSnapshot();
   }
 
-  getSnapshot(): DualPlayheadSnapshot {
+  tick(nowMs: number, speed: number): GuidedPlayheadSnapshot {
+    const safeSpeed = Math.max(0.25, speed);
+
+    if (!this.arrivedAtTarget) {
+      const elapsedSongSec = Math.max(0, ((nowMs - this.glideStartMs) / 1000) * safeSpeed);
+      const nextT = this.startTimeSec + elapsedSongSec;
+      if (nextT >= this.targetTimeSec) {
+        this.currentTimeSec = this.targetTimeSec;
+        this.arrivedAtTarget = true;
+      } else {
+        this.currentTimeSec = nextT;
+      }
+    }
+
+    // Gently fade emerald glow back to serene Apple Blue if user pauses past the next beat
+    if (this.onBeat && nowMs > this.onBeatUntilMs) {
+      this.onBeat = false;
+    }
+
+    return this.getSnapshot();
+  }
+
+  needsAnimation(nowMs: number): boolean {
+    return !this.arrivedAtTarget || (this.onBeat && nowMs <= this.onBeatUntilMs);
+  }
+
+  getSnapshot(): GuidedPlayheadSnapshot {
     return {
-      active: this.active,
-      userTimeSec: this.userDisplayTimeSec,
-      redTimeSec: this.redTimeSec,
-      mergeFactor: this.mergeFactor,
-      isMerged: this.isMerged,
-      redWaiting: this.redWaiting,
+      timeSec: this.currentTimeSec,
+      onBeat: this.onBeat,
+      gliding: !this.arrivedAtTarget,
     };
   }
 }

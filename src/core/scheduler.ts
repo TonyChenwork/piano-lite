@@ -370,16 +370,30 @@ export interface SchedulerCallbacks {
   onComplete: () => void;
 }
 
+export type SchedulerState = 'idle' | 'playing' | 'paused';
+
+export interface SchedulerStartOptions {
+  speed?: number;
+  overrideBpm?: number;
+  metronome?: boolean;
+  accompaniment?: boolean;
+  /** Optional 0-based playable step index to start demonstrating from */
+  startFromStep?: number;
+  /** Optional exact 1× song timestamp (seconds) to start/resume from */
+  startFromSec?: number;
+}
+
 /**
  * Web Audio Hardware-Clock Lookahead Scheduler.
  * Schedules right-hand melody, left-hand accompaniment, and optional metronome clicks
  * directly onto AudioContext.currentTime with zero setTimeout drift.
+ * Supports starting from any note, pausing/resuming in place, and mid-song seeking.
  */
 export class HardwareScoreScheduler {
   private audio: SchedulerAudioAdapter;
   private callbacks: SchedulerCallbacks;
 
-  private running = false;
+  private state: SchedulerState = 'idle';
   private timerId: number | null = null;
   private rafId: number | null = null;
 
@@ -388,6 +402,7 @@ export class HardwareScoreScheduler {
   private metronomeEnabled = false;
   private accompanimentEnabled = true;
   private songOriginAudioTime = 0;
+  private pausedSongTimeSec = 0;
   private countInBeats = 0;
   private nextEventIdx = 0;
   private nextAccIdx = 0;
@@ -403,20 +418,31 @@ export class HardwareScoreScheduler {
     this.callbacks = callbacks;
   }
 
-  isRunning(): boolean {
-    return this.running;
+  getState(): SchedulerState {
+    return this.state;
   }
 
-  start(
-    song: Song,
-    options: {
-      speed?: number;
-      overrideBpm?: number;
-      metronome?: boolean;
-      accompaniment?: boolean;
-    } = {},
-  ): void {
-    this.stop();
+  isRunning(): boolean {
+    return this.state === 'playing';
+  }
+
+  isPaused(): boolean {
+    return this.state === 'paused';
+  }
+
+  getCurrentSongTimeSec(): number {
+    if (!this.timeline) return 0;
+    if (this.state === 'paused') return this.pausedSongTimeSec;
+    if (this.state === 'playing') {
+      const elapsed = Math.max(0, this.audio.getCurrentTime() - this.songOriginAudioTime);
+      return Math.min(this.timeline.totalDurationSec, elapsed * this.speed);
+    }
+    return 0;
+  }
+
+  start(song: Song, options: SchedulerStartOptions = {}): void {
+    this.clearTimers();
+    this.audio.stopAll();
 
     const speed = Math.max(0.25, Math.min(2, options.speed ?? 1));
     const timeline = buildSongTimeline(song, options.overrideBpm);
@@ -426,24 +452,76 @@ export class HardwareScoreScheduler {
     this.speed = speed;
     this.metronomeEnabled = Boolean(options.metronome);
     this.accompanimentEnabled = options.accompaniment ?? true;
-    // Start demo immediately without 4-beep count-in
     this.countInBeats = 0;
 
-    const now = this.audio.getCurrentTime();
-    this.songOriginAudioTime = now + 0.05;
-    this.nextEventIdx = 0;
-    this.nextAccIdx = 0;
-    this.nextBeatIdx = 0;
-    this.lastUiStepIdx = -2;
-    this.lastCountInShown = 0;
-    this.running = true;
+    let startSec = 0;
+    if (typeof options.startFromSec === 'number' && Number.isFinite(options.startFromSec)) {
+      startSec = Math.max(0, Math.min(timeline.totalDurationSec, options.startFromSec));
+    } else if (
+      typeof options.startFromStep === 'number' &&
+      options.startFromStep >= 0 &&
+      options.startFromStep < timeline.events.length
+    ) {
+      startSec = timeline.events[options.startFromStep].startSec;
+    }
 
-    this.tickScheduler();
-    this.timerId = window.setInterval(() => this.tickScheduler(), this.lookaheadMs);
-    this.tickVisuals();
+    this.beginFromSongTime(startSec);
+  }
+
+  pause(): number {
+    if (this.state !== 'playing' || !this.timeline) {
+      return this.pausedSongTimeSec;
+    }
+    const curSongSec = this.getCurrentSongTimeSec();
+    this.clearTimers();
+    this.audio.stopAll();
+    this.pausedSongTimeSec = curSongSec;
+    this.state = 'paused';
+    this.callbacks.onTimeUpdate?.(curSongSec);
+    return curSongSec;
+  }
+
+  resume(): void {
+    if (this.state !== 'paused' || !this.timeline) return;
+    this.beginFromSongTime(this.pausedSongTimeSec);
+  }
+
+  setSpeed(speed: number): void {
+    this.speed = Math.max(0.25, Math.min(2, speed));
+  }
+
+  seekToStep(stepIndex: number): void {
+    if (!this.timeline || this.state === 'idle') return;
+    const clampedIdx = Math.max(0, Math.min(this.timeline.events.length - 1, stepIndex));
+    const ev = this.timeline.events[clampedIdx];
+    if (!ev) return;
+
+    if (this.state === 'playing') {
+      this.clearTimers();
+      this.audio.stopAll();
+      this.beginFromSongTime(ev.startSec);
+    } else if (this.state === 'paused') {
+      this.pausedSongTimeSec = ev.startSec;
+      this.lastUiStepIdx = ev.stepIndex;
+      this.callbacks.onActiveEventChange(ev);
+      this.callbacks.onTimeUpdate?.(ev.startSec);
+    }
   }
 
   stop(): void {
+    this.clearTimers();
+    const wasActive = this.state !== 'idle';
+    this.state = 'idle';
+    this.pausedSongTimeSec = 0;
+    this.timeline = null;
+    if (wasActive) {
+      this.audio.stopAll();
+      this.callbacks.onActiveEventChange(null);
+      this.callbacks.onTimeUpdate?.(null);
+    }
+  }
+
+  private clearTimers(): void {
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
       this.timerId = null;
@@ -452,17 +530,35 @@ export class HardwareScoreScheduler {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    if (this.running) {
-      this.running = false;
-      this.audio.stopAll();
-      this.callbacks.onActiveEventChange(null);
-      this.callbacks.onTimeUpdate?.(null);
-    }
-    this.timeline = null;
+  }
+
+  private beginFromSongTime(startSec: number): void {
+    if (!this.timeline) return;
+    const now = this.audio.getCurrentTime();
+    this.songOriginAudioTime = now + 0.05 - startSec / this.speed;
+    this.pausedSongTimeSec = startSec;
+
+    // Position event, accompaniment, and metronome cursors accurately at `startSec`
+    this.nextEventIdx = this.timeline.events.findIndex((e) => e.startSec >= startSec - 0.002);
+    if (this.nextEventIdx < 0) this.nextEventIdx = this.timeline.events.length;
+
+    this.nextAccIdx = this.timeline.accompanimentEvents.findIndex(
+      (a) => a.startSec >= startSec - 0.025,
+    );
+    if (this.nextAccIdx < 0) this.nextAccIdx = this.timeline.accompanimentEvents.length;
+
+    this.nextBeatIdx = Math.max(0, Math.ceil(startSec / this.timeline.beatSecAt1x));
+    this.lastUiStepIdx = -2;
+    this.lastCountInShown = 0;
+    this.state = 'playing';
+
+    this.tickScheduler();
+    this.timerId = window.setInterval(() => this.tickScheduler(), this.lookaheadMs);
+    this.tickVisuals();
   }
 
   tickScheduler(): void {
-    if (!this.running || !this.timeline) return;
+    if (this.state !== 'playing' || !this.timeline) return;
     const now = this.audio.getCurrentTime();
     const horizon = now + this.scheduleAheadSec;
     const scaledBeatSec = this.timeline.beatSecAt1x / this.speed;
@@ -515,7 +611,7 @@ export class HardwareScoreScheduler {
   }
 
   private tickVisuals(): void {
-    if (!this.running || !this.timeline) return;
+    if (this.state !== 'playing' || !this.timeline) return;
     const now = this.audio.getCurrentTime();
     const elapsedSongSec = now - this.songOriginAudioTime;
 

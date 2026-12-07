@@ -4,10 +4,11 @@ import { buildInteractiveChordRoll, parseChordSymbol } from '../chords';
 import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImporter';
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
 import { PcKeyboardController, midiToPcKeyHint } from '../pcKeyboard';
-import { DualPlayheadController } from '../playheadTracker';
+import { GuidedPlayheadController } from '../playheadTracker';
 import { PointerPianoController } from '../pointerEngine';
 import {
   buildSongTimeline,
+  HardwareScoreScheduler,
   resolvePlayheadFromAnchors,
   resolvePlayheadPosition,
   TapTempoMeter,
@@ -405,38 +406,72 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(computeReleaseStartTime(1.55, 1.7, 0.22)).toBeCloseTo(1.7, 4);
     expect(computeReleaseStartTime(1.85, 1.7, 0.22)).toBeCloseTo(1.85, 4);
 
-    // Dual playhead: rubber-band wait ahead + hysteresis anti-flicker emerald merge
-    const dual = new DualPlayheadController();
-    let snap = dual.reset(0, 1000);
-    expect(snap.active).toBe(false);
+    // Plan A single-needle gentle glide: never overshoots next note, soft emerald glow on beat
+    const guided = new GuidedPlayheadController();
+    let snap = guided.reset(0, 1000);
+    expect(snap.timeSec).toBe(0);
+    expect(snap.onBeat).toBe(false);
 
-    // User hits first note at t=0, next target at t=1.0s
-    snap = dual.onUserHitStep(0, 1.0, 1000, 0.6);
-    expect(snap.active).toBe(true);
-    expect(snap.isMerged).toBe(true);
+    // Hit first note at t=0 -> glides smoothly toward next note at t=1.0s
+    snap = guided.onUserHitStep(0, 1.0, 1000, 1);
+    expect(snap.gliding).toBe(true);
+    snap = guided.tick(1500, 1);
+    expect(snap.timeSec).toBeCloseTo(0.5, 2);
 
-    // Brief divergence (50ms) stays merged due to 180ms anti-flicker hysteresis
-    snap = dual.tick(1050, 1, 0.6, 20);
-    expect(snap.isMerged).toBe(true);
+    // Pausing past arrival stops quietly right at target (1.0s) — never overshoots to rush user!
+    snap = guided.tick(2600, 1);
+    expect(snap.timeSec).toBeCloseTo(1.0, 4);
+    expect(snap.gliding).toBe(false);
 
-    // After >180ms divergence far from target, smoothly splits into Red + Blue
-    for (let t = 1100; t <= 1400; t += 50) {
-      snap = dual.tick(t, 1, 0.6, 20);
+    // Hitting the next note right on beat (within ±260ms of arrival) triggers soft emerald glow
+    guided.reset(0, 5000);
+    guided.onUserHitStep(0, 1.0, 5000, 1);
+    snap = guided.onUserHitStep(1.0, 2.0, 6080, 1); // +80ms on beat!
+    expect(snap.onBeat).toBe(true);
+    // Pausing way past next beat softly fades emerald glow back to blue
+    snap = guided.tick(8000, 1);
+    expect(snap.onBeat).toBe(false);
+
+    // Demo scheduler supports starting from any note, pausing in place, seeking, and stopping
+    let fakeAudioNow = 10;
+    const scheduledMidis: number[] = [];
+    const origWindow = globalThis.window;
+    (globalThis as unknown as { window: unknown }).window = {
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    };
+    try {
+      const sched = new HardwareScoreScheduler(
+        {
+          getCurrentTime: () => fakeAudioNow,
+          scheduleNote: (m) => scheduledMidis.push(m),
+          scheduleMetronomeClick: () => {},
+          stopAll: () => {},
+        },
+        {
+          onActiveEventChange: () => {},
+          onComplete: () => {},
+        },
+      );
+      sched.start(ode, { startFromStep: 4, accompaniment: false });
+      expect(sched.getState()).toBe('playing');
+      expect(scheduledMidis[0]).toBe(ode.playableSteps[4].midis[0]);
+
+      fakeAudioNow += 0.5;
+      const pausedAt = sched.pause();
+      expect(sched.getState()).toBe('paused');
+      expect(pausedAt).toBeGreaterThan(odeTl.events[4].startSec);
+
+      sched.seekToStep(8);
+      expect(sched.getCurrentSongTimeSec()).toBeCloseTo(odeTl.events[8].startSec, 3);
+      sched.resume();
+      expect(sched.getState()).toBe('playing');
+      sched.stop();
+      expect(sched.getState()).toBe('idle');
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = origWindow;
     }
-    expect(snap.isMerged).toBe(false);
-
-    // As Red approaches Blue at t=1.0s, smoothly merges into Emerald Green
-    for (let t = 1450; t <= 2000; t += 50) {
-      snap = dual.tick(t, 1, 0.6, 20);
-    }
-    expect(snap.isMerged).toBe(true);
-    expect(snap.mergeFactor).toBeGreaterThan(0.5);
-
-    // If user pauses for several seconds, Red smoothly caps ahead (~1.5 beats) and waits
-    for (let t = 2050; t <= 5000; t += 50) {
-      snap = dual.tick(t, 1, 0.6, 20);
-    }
-    expect(snap.redWaiting).toBe(true);
-    expect(snap.redTimeSec).toBeLessThanOrEqual(1.0 + 0.6 * 1.6 + 0.02);
   });
 });

@@ -268,6 +268,30 @@ body {
   box-shadow: 0 2px 10px rgba(0, 122, 255, 0.28);
 }
 
+.pill-btn.demo-btn.paused {
+  background: rgba(50, 173, 230, 0.16);
+  border-color: rgba(50, 173, 230, 0.36);
+  color: #0077b6;
+}
+
+.demo-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.icon-btn.demo-stop-btn {
+  background: rgba(255, 59, 48, 0.08);
+  border-color: rgba(255, 59, 48, 0.18);
+  color: #d9382e;
+}
+
+.icon-btn.demo-stop-btn:hover {
+  background: rgba(255, 59, 48, 0.16);
+  border-color: rgba(255, 59, 48, 0.3);
+  color: #c72017;
+}
+
 .pill-btn.subtle {
   background: transparent;
   border-color: transparent;
@@ -620,7 +644,7 @@ body {
   height: 54px;
 }
 
-/* Ultra-thin 60fps dual time playhead needles (Timeline mode only) */
+/* Ultra-thin 60fps single time playhead needle (Timeline mode only) */
 .score-playhead {
   position: absolute;
   top: 2px;
@@ -632,8 +656,8 @@ body {
   transform: translateX(-0.75px);
   pointer-events: none;
   z-index: 6;
-  will-change: left, opacity;
-  transition: background 0.22s ease, box-shadow 0.22s ease, width 0.22s ease;
+  will-change: left;
+  transition: background 0.3s ease, box-shadow 0.3s ease, width 0.25s ease;
 }
 
 .score-playhead::before {
@@ -647,48 +671,21 @@ body {
   background: #007aff;
   transform: translateX(-50%);
   box-shadow: 0 0 4px rgba(0, 122, 255, 0.45);
-  transition: background 0.22s ease, box-shadow 0.22s ease, width 0.22s ease, height 0.22s ease;
+  transition: background 0.3s ease, box-shadow 0.3s ease, width 0.25s ease, height 0.25s ease;
 }
 
-/* Merged In-Sync State (Red pacer + Blue user cursor seamlessly fused into Apple Emerald Green) */
-.score-playhead.is-merged {
+/* Soft Apple Emerald Green reward glow when user lands on beat */
+.score-playhead.is-onbeat {
   width: 1.8px;
   background: linear-gradient(180deg, #30d158 0%, rgba(48, 209, 88, 0.78) 100%);
   box-shadow: 0 0 8px rgba(48, 209, 88, 0.44);
-  z-index: 7;
 }
 
-.score-playhead.is-merged::before {
+.score-playhead.is-onbeat::before {
   width: 5.5px;
   height: 5.5px;
   background: #30d158;
-  box-shadow: 0 0 6px rgba(48, 209, 88, 0.55);
-}
-
-/* Standard Tempo Red Pacer Needle (leads smoothly and softly pauses ahead when user hesitates) */
-.score-playhead.is-pacer-red {
-  width: 1.5px;
-  background: linear-gradient(180deg, rgba(255, 69, 58, 0.88) 0%, rgba(255, 69, 58, 0.52) 100%);
-  box-shadow: 0 0 6px rgba(255, 69, 58, 0.28);
-  z-index: 5;
-  transition: none;
-}
-
-.score-playhead.is-pacer-red::before {
-  width: 4.5px;
-  height: 4.5px;
-  background: #ff453a;
-  box-shadow: 0 0 4px rgba(255, 69, 58, 0.4);
-  transition: none;
-}
-
-.score-playhead.is-pacer-red.is-waiting {
-  animation: pacerWaitBreath 1.8s ease-in-out infinite;
-}
-
-@keyframes pacerWaitBreath {
-  0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.18); }
+  box-shadow: 0 0 6px rgba(48, 209, 88, 0.52);
 }
 
 .score-playhead.is-demo {
