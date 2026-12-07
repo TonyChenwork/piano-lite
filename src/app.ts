@@ -221,14 +221,28 @@ export class PianoLiteApp {
 
     const keyMidi = this.toDisplayKeyMidi(midi);
     let soundMidis: number[] = [midi];
+    let guidedMinHoldSec = 0;
 
-    // In simple7 Guided mode, pressing the lit 1–7 key automatically plays the song's authentic pitch & octave
-    if (this.prefs.keyboardLayout === 'simple7' && this.prefs.playMode === 'guided' && !this.completed) {
+    // In Guided mode:
+    // 1. In simple7 mode, pressing the lit 1–7 key plays the song's authentic pitch & octave.
+    // 2. When hitting the target note, preserve its natural musical hold duration (up to 1.4s)
+    //    so quick taps or repeated same-key notes (like 2 -> 2 in Moonlight Sonata) never cut off abruptly!
+    if (this.prefs.playMode === 'guided' && !this.completed) {
       const step = this.currentSong.playableSteps[this.currentStepIndex];
       if (step) {
-        const matched = step.midis.filter((m) => this.toDisplayKeyMidi(m) === keyMidi);
+        const matched =
+          this.prefs.keyboardLayout === 'simple7'
+            ? step.midis.filter((m) => this.toDisplayKeyMidi(m) === keyMidi)
+            : step.midis.includes(keyMidi)
+              ? [keyMidi]
+              : [];
         if (matched.length > 0) {
           soundMidis = matched;
+          const ev = this.currentTimeline.events[this.currentStepIndex];
+          const speed = Math.max(0.25, this.prefs.tempoMultiplier);
+          if (ev) {
+            guidedMinHoldSec = Math.max(0.22, Math.min(1.4, ev.durationSec / speed));
+          }
         }
       }
     }
@@ -242,7 +256,7 @@ export class PianoLiteApp {
     }
     this.activeSoundingMidis.set(keyMidi, soundMidis);
     for (const m of soundMidis) {
-      this.audio.noteOn(m, velocity);
+      this.audio.noteOn(m, velocity, guidedMinHoldSec);
     }
 
     const keyEl = this.keyElements.get(keyMidi);

@@ -29,8 +29,9 @@ const SAMPLE_MAP: SampleSpec[] = [
 ];
 
 interface ActiveVoice {
-  stop: (releaseSec?: number) => void;
+  stop: (releaseSec?: number, immediate?: boolean) => void;
   startedAt: number;
+  minHoldUntil: number;
 }
 
 export type AudioEngineState = 'idle' | 'loading' | 'ready' | 'fallback';
@@ -70,7 +71,7 @@ export class PianoAudioEngine {
       const toRelease = [...this.sustainedMidis];
       this.sustainedMidis.clear();
       for (const midi of toRelease) {
-        this.releaseVoicesForMidi(midi, 0.28);
+        this.releaseVoicesForMidi(midi, 0.45, true);
       }
     }
   }
@@ -154,7 +155,7 @@ export class PianoAudioEngine {
     this.onStateChange?.(this.state, loaded, SAMPLE_MAP.length);
   }
 
-  noteOn(midi: number, velocity = 0.85): void {
+  noteOn(midi: number, velocity = 0.85, minHoldSec = 0): void {
     // Synchronously trigger unlock if user tapped before preload
     if (!this.ctx) {
       void this.ensureUnlocked();
@@ -166,17 +167,19 @@ export class PianoAudioEngine {
 
     this.sustainedMidis.delete(midi);
 
-    // Softly dampen any previous voice on the exact same key to avoid muddiness
+    // Smoothly crossfade any older voice on the exact same key so repeated notes (e.g. 2 -> 2)
+    // sound silky and connected instead of choppy or muddy
     const existing = this.activeVoices.get(midi);
     if (existing && existing.length >= 2) {
       const oldest = existing.shift();
-      oldest?.stop(0.08);
+      oldest?.stop(0.18, true);
     }
 
+    const clampedHold = Math.max(0, Math.min(2.0, minHoldSec));
     const nearest = this.findNearestSample(midi);
     const voice = nearest
-      ? this.playSampledVoice(midi, nearest.midi, nearest.buffer, velocity)
-      : this.playFallbackSynthVoice(midi, velocity);
+      ? this.playSampledVoice(midi, nearest.midi, nearest.buffer, velocity, clampedHold)
+      : this.playFallbackSynthVoice(midi, velocity, clampedHold);
 
     const list = this.activeVoices.get(midi) ?? [];
     list.push(voice);
@@ -184,11 +187,10 @@ export class PianoAudioEngine {
   }
 
   noteOff(midi: number): void {
-    if (this.sustainPedal) {
-      this.sustainedMidis.add(midi);
-      return;
-    }
-    this.releaseVoicesForMidi(midi, 0.34);
+    // Warm concert half-pedal tail when sustain is on (2.1s) so lyrical passages never cut off;
+    // generous acoustic legato tail (0.85s) even when sustain is off so finger lifts stay seamless.
+    const releaseSec = this.sustainPedal ? 2.1 : 0.85;
+    this.releaseVoicesForMidi(midi, releaseSec, false);
   }
 
   /**
@@ -225,7 +227,8 @@ export class PianoAudioEngine {
 
       const voice: ActiveVoice = {
         startedAt: when,
-        stop: (fade = 0.05) => {
+        minHoldUntil: releaseAt,
+        stop: (fade = 0.08) => {
           const t = this.ctx?.currentTime ?? when;
           try {
             gain.gain.cancelScheduledValues(t);
@@ -296,16 +299,16 @@ export class PianoAudioEngine {
   stopAll(): void {
     this.sustainedMidis.clear();
     for (const [midi] of this.activeVoices) {
-      this.releaseVoicesForMidi(midi, 0.08);
+      this.releaseVoicesForMidi(midi, 0.08, true);
     }
   }
 
-  private releaseVoicesForMidi(midi: number, releaseSec: number): void {
+  private releaseVoicesForMidi(midi: number, releaseSec: number, immediate = false): void {
     const voices = this.activeVoices.get(midi);
     if (!voices || voices.length === 0) return;
     this.activeVoices.delete(midi);
     for (const v of voices) {
-      v.stop(releaseSec);
+      v.stop(releaseSec, immediate);
     }
   }
 
@@ -329,9 +332,11 @@ export class PianoAudioEngine {
     sampleMidi: number,
     buffer: AudioBuffer,
     velocity: number,
+    minHoldSec = 0,
   ): ActiveVoice {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
+    const minHoldUntil = now + minHoldSec;
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
@@ -349,27 +354,34 @@ export class PianoAudioEngine {
     source.start(now);
 
     let stopped = false;
-    const stop = (releaseSec = 0.34) => {
+    const stop = (releaseSec = 0.85, immediate = false) => {
       if (stopped) return;
       stopped = true;
       const t = ctx.currentTime;
+      const fadeStart = immediate ? t : Math.max(t, minHoldUntil);
       try {
         gain.gain.cancelScheduledValues(t);
         const current = Math.max(0.0001, gain.gain.value);
-        gain.gain.setValueAtTime(current, t);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec);
-        source.stop(t + releaseSec + 0.03);
+        if (fadeStart > t + 0.004) {
+          gain.gain.setValueAtTime(current, t);
+          gain.gain.setValueAtTime(peak, fadeStart);
+        } else {
+          gain.gain.setValueAtTime(current, t);
+        }
+        gain.gain.exponentialRampToValueAtTime(0.0001, fadeStart + releaseSec);
+        source.stop(fadeStart + releaseSec + 0.04);
       } catch {
         // Ignore already-stopped source
       }
     };
 
-    return { stop, startedAt: now };
+    return { stop, startedAt: now, minHoldUntil };
   }
 
-  private playFallbackSynthVoice(midi: number, velocity: number): ActiveVoice {
+  private playFallbackSynthVoice(midi: number, velocity: number, minHoldSec = 0): ActiveVoice {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
+    const minHoldUntil = now + minHoldSec;
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
 
     const osc1 = ctx.createOscillator();
@@ -406,22 +418,24 @@ export class PianoAudioEngine {
     osc2.start(now);
 
     let stopped = false;
-    const stop = (releaseSec = 0.28) => {
+    const stop = (releaseSec = 0.65, immediate = false) => {
       if (stopped) return;
       stopped = true;
       const t = ctx.currentTime;
+      const fadeStart = immediate ? t : Math.max(t, minHoldUntil);
       try {
         gain.gain.cancelScheduledValues(t);
-        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec);
-        osc1.stop(t + releaseSec + 0.03);
-        osc2.stop(t + releaseSec + 0.03);
+        const current = Math.max(0.0001, gain.gain.value);
+        gain.gain.setValueAtTime(current, fadeStart);
+        gain.gain.exponentialRampToValueAtTime(0.0001, fadeStart + releaseSec);
+        osc1.stop(fadeStart + releaseSec + 0.04);
+        osc2.stop(fadeStart + releaseSec + 0.04);
       } catch {
         // Ignore already-stopped oscillators
       }
     };
 
-    return { stop, startedAt: now };
+    return { stop, startedAt: now, minHoldUntil };
   }
 
   private createWarmHallImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {

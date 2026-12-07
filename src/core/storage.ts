@@ -24,7 +24,7 @@ export interface UserPreferences {
 }
 
 const PREFS_KEY = 'pianolite:prefs:v1';
-const CURRENT_PREFS_VERSION = 2;
+const CURRENT_PREFS_VERSION = 3;
 const CUSTOM_SONGS_KEY = 'pianolite:custom-songs:v1';
 
 interface StoredSongRecord {
@@ -50,7 +50,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   labelMode: 'jianpu',
   dimUnusedBlackKeys: true,
   showPcHints: true,
-  sustainEnabled: false,
+  sustainEnabled: true,
   accompanimentEnabled: true,
   metronomeEnabled: false,
   tempoMultiplier: 1,
@@ -71,11 +71,14 @@ export function loadPreferences(): UserPreferences {
         ...(parsed.bpmOverrides ?? {}),
       },
     };
-    // One-time migration to v2 default: open in proportional timeline mode (with ultra-thin playhead)
-    if (!parsed.prefsVersion || parsed.prefsVersion < CURRENT_PREFS_VERSION) {
+    const prevVersion = parsed.prefsVersion ?? 1;
+    if (prevVersion < 2) {
       merged.scoreStyle = 'timeline';
-      merged.prefsVersion = CURRENT_PREFS_VERSION;
     }
+    if (prevVersion < 3) {
+      merged.sustainEnabled = true;
+    }
+    merged.prefsVersion = CURRENT_PREFS_VERSION;
     return merged;
   } catch {
     return { ...DEFAULT_PREFS, bpmOverrides: {} };
