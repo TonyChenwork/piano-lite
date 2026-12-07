@@ -41,13 +41,30 @@ const CODE_MAP: Record<string, KeyBinding> = {
   KeyU: { degree: 7, octaveOffset: 1, label: 'U' },
 
   KeyI: { degree: 1, octaveOffset: 2, label: 'I' },
+
+  Digit1: { degree: 1, octaveOffset: 0, label: '1' },
+  Digit2: { degree: 2, octaveOffset: 0, label: '2' },
+  Digit3: { degree: 3, octaveOffset: 0, label: '3' },
+  Digit4: { degree: 4, octaveOffset: 0, label: '4' },
+  Digit5: { degree: 5, octaveOffset: 0, label: '5' },
+  Digit6: { degree: 6, octaveOffset: 0, label: '6' },
+  Digit7: { degree: 7, octaveOffset: 0, label: '7' },
+
+  Numpad1: { degree: 1, octaveOffset: 0, label: '1' },
+  Numpad2: { degree: 2, octaveOffset: 0, label: '2' },
+  Numpad3: { degree: 3, octaveOffset: 0, label: '3' },
+  Numpad4: { degree: 4, octaveOffset: 0, label: '4' },
+  Numpad5: { degree: 5, octaveOffset: 0, label: '5' },
+  Numpad6: { degree: 6, octaveOffset: 0, label: '6' },
+  Numpad7: { degree: 7, octaveOffset: 0, label: '7' },
 };
 
 const SHARPABLE_DEGREES = new Set([1, 2, 4, 5, 6]);
 
 /** Returns the PC keycap hint for a given MIDI note (e.g., 60 -> "A", 61 -> "⇧A") */
 export function midiToPcKeyHint(midi: number): string | null {
-  for (const binding of Object.values(CODE_MAP)) {
+  for (const [code, binding] of Object.entries(CODE_MAP)) {
+    if (code.startsWith('Digit') || code.startsWith('Numpad')) continue;
     const baseMidi = jianpuToMidi(binding.degree, binding.octaveOffset, 0);
     if (baseMidi === midi) return binding.label;
     if (SHARPABLE_DEGREES.has(binding.degree) && baseMidi + 1 === midi) {
@@ -73,9 +90,17 @@ export interface KeyEventLike {
 export class PcKeyboardController {
   private codeToMidi = new Map<string, number>();
   private callbacks: PianoNoteCallbacks;
+  private simple7Mode = false;
 
   constructor(callbacks: PianoNoteCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  setSimple7Mode(enabled: boolean): void {
+    if (this.simple7Mode !== enabled) {
+      this.releaseAll();
+      this.simple7Mode = enabled;
+    }
   }
 
   handleKeyDown(e: KeyEventLike): number | null {
@@ -84,8 +109,13 @@ export class PcKeyboardController {
     if (!binding) return null;
     if (this.codeToMidi.has(e.code)) return null;
 
-    const sharp = Boolean(e.shiftKey) && SHARPABLE_DEGREES.has(binding.degree) ? 1 : 0;
-    const midi = jianpuToMidi(binding.degree, binding.octaveOffset, sharp);
+    const midi = this.simple7Mode
+      ? jianpuToMidi(binding.degree, 0, 0)
+      : jianpuToMidi(
+          binding.degree,
+          binding.octaveOffset,
+          Boolean(e.shiftKey) && SHARPABLE_DEGREES.has(binding.degree) ? 1 : 0,
+        );
     this.codeToMidi.set(e.code, midi);
     this.callbacks.onNoteOn(midi, 0.85);
     return midi;

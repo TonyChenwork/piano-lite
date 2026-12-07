@@ -3,11 +3,13 @@ import { parseScoreText, type Song, type SongVersion } from './scoreParser';
 export type PlayMode = 'guided' | 'free';
 export type LabelMode = 'jianpu' | 'note' | 'minimal';
 export type ScoreStyle = 'compact' | 'timeline';
+export type KeyboardLayout = 'standard' | 'simple7';
 
 export interface UserPreferences {
   playMode: PlayMode;
   songVersion: SongVersion;
   scoreStyle: ScoreStyle;
+  keyboardLayout: KeyboardLayout;
   labelMode: LabelMode;
   dimUnusedBlackKeys: boolean;
   showPcHints: boolean;
@@ -41,6 +43,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   playMode: 'guided',
   songVersion: 'highlight',
   scoreStyle: 'compact',
+  keyboardLayout: 'standard',
   labelMode: 'jianpu',
   dimUnusedBlackKeys: true,
   showPcHints: true,

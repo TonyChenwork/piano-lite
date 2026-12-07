@@ -222,6 +222,15 @@ describe('PcKeyboardController — Jianpu mapping & Shift safety', () => {
     expect(ctrl.handleKeyDown({ code: 'KeyA', repeat: true })).toBeNull();
     expect(ctrl.handleKeyDown({ code: 'KeyA', ctrlKey: true })).toBeNull();
 
+    // Number keys 1..7 map directly to C4..B4, and simple7 mode folds all rows cleanly onto 1..7
+    expect(ctrl.handleKeyDown({ code: 'Digit1' })).toBe(60);
+    expect(ctrl.handleKeyUp({ code: 'Digit1' })).toBe(60);
+    ctrl.setSimple7Mode(true);
+    expect(ctrl.handleKeyDown({ code: 'KeyQ', shiftKey: true })).toBe(60);
+    expect(ctrl.handleKeyUp({ code: 'KeyQ' })).toBe(60);
+    expect(ctrl.handleKeyDown({ code: 'Digit5' })).toBe(67);
+    ctrl.setSimple7Mode(false);
+
     ctrl.releaseAll();
     expect(ctrl.getActiveNotes()).toEqual([]);
   });

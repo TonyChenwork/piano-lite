@@ -3,6 +3,7 @@ import { buildInteractiveChordRoll } from './core/chords';
 import { parseMidiArrayBuffer, type MidiImportResult } from './core/midiImporter';
 import {
   computeKeyboardWindow,
+  jianpuToMidi,
   midiToJianpu,
   midiToName,
   type KeyboardWindow,
@@ -35,6 +36,7 @@ import {
   loadPreferences,
   saveCustomSongs,
   savePreferences,
+  type KeyboardLayout,
   type LabelMode,
   type PlayMode,
   type ScoreStyle,
@@ -66,6 +68,8 @@ export class PianoLiteApp {
   private stepHitMidis = new Set<number>();
   private completed = false;
   private lastAccompaniedMeasureIdx = -1;
+  /** Maps pressed display key MIDI -> actual sounding MIDI(s) for clean noteOff in simple7 mode */
+  private activeSoundingMidis = new Map<number, number[]>();
 
   // Demo playback state (Hardware AudioContext Lookahead Scheduler)
   private scheduler: HardwareScoreScheduler;
@@ -129,6 +133,7 @@ export class PianoLiteApp {
     };
     this.pointerCtrl = new PointerPianoController(callbacks);
     this.pcKeyCtrl = new PcKeyboardController(callbacks);
+    this.pcKeyCtrl.setSimple7Mode(this.prefs.keyboardLayout === 'simple7');
 
     this.bindGlobalEvents();
     this.render();
@@ -192,33 +197,84 @@ export class PianoLiteApp {
 
   // ---------- Audio + Interaction Handling ----------
 
+  /** Maps any song pitch to the key MIDI displayed on the current keyboard layout */
+  private toDisplayKeyMidi(midi: number): number {
+    if (this.prefs.keyboardLayout === 'simple7') {
+      return jianpuToMidi(midiToJianpu(midi).degree, 0, 0);
+    }
+    return midi;
+  }
+
   private handleNoteOn(midi: number, velocity = 0.85): void {
     void this.audio.ensureUnlocked();
     if (this.demoPlaying) {
       this.stopDemo();
     }
 
-    this.audio.noteOn(midi, velocity);
-    const keyEl = this.keyElements.get(midi);
+    const keyMidi = this.toDisplayKeyMidi(midi);
+    let soundMidis: number[] = [midi];
+
+    // In simple7 Guided mode, pressing the lit 1–7 key automatically plays the song's authentic pitch & octave
+    if (this.prefs.keyboardLayout === 'simple7' && this.prefs.playMode === 'guided' && !this.completed) {
+      const step = this.currentSong.playableSteps[this.currentStepIndex];
+      if (step) {
+        const matched = step.midis.filter((m) => this.toDisplayKeyMidi(m) === keyMidi);
+        if (matched.length > 0) {
+          soundMidis = matched;
+        }
+      }
+    }
+
+    // Release any previous sounding pitch on this display key before re-triggering
+    const prevSounding = this.activeSoundingMidis.get(keyMidi);
+    if (prevSounding) {
+      for (const m of prevSounding) {
+        this.audio.noteOff(m);
+      }
+    }
+    this.activeSoundingMidis.set(keyMidi, soundMidis);
+    for (const m of soundMidis) {
+      this.audio.noteOn(m, velocity);
+    }
+
+    const keyEl = this.keyElements.get(keyMidi);
     keyEl?.classList.add('active');
 
     if (this.prefs.playMode === 'guided' && !this.completed) {
-      this.checkGuidedStep(midi);
+      this.checkGuidedStep(keyMidi);
     }
   }
 
   private handleNoteOff(midi: number): void {
-    this.audio.noteOff(midi);
-    const keyEl = this.keyElements.get(midi);
+    const keyMidi = this.toDisplayKeyMidi(midi);
+    const sounding = this.activeSoundingMidis.get(keyMidi);
+    if (sounding) {
+      this.activeSoundingMidis.delete(keyMidi);
+      for (const m of sounding) {
+        this.audio.noteOff(m);
+      }
+    } else {
+      this.audio.noteOff(midi);
+    }
+    const keyEl = this.keyElements.get(keyMidi);
     keyEl?.classList.remove('active');
   }
 
-  private checkGuidedStep(midi: number): void {
+  private checkGuidedStep(keyMidi: number): void {
     const step = this.currentSong.playableSteps[this.currentStepIndex];
     if (!step) return;
-    if (!step.midis.includes(midi)) return;
 
-    this.stepHitMidis.add(midi);
+    const matchedTargets =
+      this.prefs.keyboardLayout === 'simple7'
+        ? step.midis.filter((m) => this.toDisplayKeyMidi(m) === keyMidi)
+        : step.midis.includes(keyMidi)
+          ? [keyMidi]
+          : [];
+    if (matchedTargets.length === 0) return;
+
+    for (const m of matchedTargets) {
+      this.stepHitMidis.add(m);
+    }
     const allRequiredHit = step.midis.every((m) => this.stepHitMidis.has(m));
     if (!allRequiredHit) return;
 
@@ -368,7 +424,7 @@ export class PianoLiteApp {
       const curStep = this.currentSong.playableSteps[this.currentStepIndex];
       if (curStep) {
         for (const m of curStep.midis) {
-          this.keyElements.get(m)?.classList.add('guided');
+          this.keyElements.get(this.toDisplayKeyMidi(m))?.classList.add('guided');
         }
       }
     }
@@ -476,6 +532,8 @@ export class PianoLiteApp {
       bpmOverrides: {},
     };
     this.manualShiftSteps = 0;
+    this.pcKeyCtrl.setSimple7Mode(this.prefs.keyboardLayout === 'simple7');
+    this.activeSoundingMidis.clear();
     this.audio.setSustain(this.prefs.sustainEnabled);
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
     this.keyboardWindow = this.buildWindowForCurrentSong();
@@ -533,8 +591,9 @@ export class PianoLiteApp {
     }
 
     for (const midi of ev.midis) {
-      this.keyElements.get(midi)?.classList.add('demo-active');
-      this.demoActiveMidis.add(midi);
+      const displayMidi = this.toDisplayKeyMidi(midi);
+      this.keyElements.get(displayMidi)?.classList.add('demo-active');
+      this.demoActiveMidis.add(displayMidi);
     }
   }
 
@@ -602,6 +661,26 @@ export class PianoLiteApp {
     this.stepHitMidis.clear();
     this.savePrefs();
     this.render();
+  }
+
+  private setKeyboardLayout(layout: KeyboardLayout, notify = false): void {
+    if (this.prefs.keyboardLayout === layout) return;
+    this.stopDemo();
+    this.pointerCtrl.releaseAll();
+    this.pcKeyCtrl.releaseAll();
+    this.activeSoundingMidis.clear();
+    this.prefs.keyboardLayout = layout;
+    this.pcKeyCtrl.setSimple7Mode(layout === 'simple7');
+    this.stepHitMidis.clear();
+    this.savePrefs();
+    this.render();
+    if (notify) {
+      this.showToast(
+        layout === 'simple7'
+          ? '已切到简易 1–7 单排大键（跟弹自动匹配原曲音高）'
+          : '已切回标准 15 键键盘',
+      );
+    }
   }
 
   private cycleTempo(): void {
@@ -749,12 +828,17 @@ export class PianoLiteApp {
     this.stepElements.clear();
     this.measureElements.clear();
 
-    const showHintsClass = this.prefs.showPcHints ? '' : 'hide-pc-hints';
+    const rootClasses = [
+      this.prefs.showPcHints ? '' : 'hide-pc-hints',
+      this.prefs.keyboardLayout === 'simple7' ? 'layout-simple7' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     const totalSteps = this.currentSong.playableSteps.length;
     const doneSteps = this.completed ? totalSteps : this.currentStepIndex;
     const progressPct = totalSteps > 0 ? (doneSteps / totalSteps) * 100 : 0;
 
-    this.root.className = showHintsClass;
+    this.root.className = rootClasses;
     this.root.innerHTML = `
       <header class="topbar">
         <div class="topbar-left">
@@ -825,7 +909,14 @@ export class PianoLiteApp {
                      </div>`
                   : ''
               }
-              <button class="tempo-chip" data-action="cycle-tempo" title="切换示范倍速 (0.5× / 0.75× / 1× / 1.25×)">${this.prefs.tempoMultiplier}×</button>
+              <div class="score-chips-row">
+                <button
+                  class="tempo-chip ${this.prefs.keyboardLayout === 'simple7' ? 'is-simple7' : ''}"
+                  data-action="toggle-layout"
+                  title="切换标准 15 键 / 简易 1–7 单排大键"
+                >${this.prefs.keyboardLayout === 'simple7' ? '7键' : '15键'}</button>
+                <button class="tempo-chip" data-action="cycle-tempo" title="切换示范倍速 (0.5× / 0.75× / 1× / 1.25×)">${this.prefs.tempoMultiplier}×</button>
+              </div>
               ${
                 this.prefs.playMode === 'guided'
                   ? `<span class="progress-text" data-role="progress-text">${doneSteps} / ${totalSteps}</span>`
@@ -1001,6 +1092,32 @@ export class PianoLiteApp {
   }
 
   private renderPianoKeysHTML(): string {
+    if (this.prefs.keyboardLayout === 'simple7') {
+      const simpleKeys: { degree: 1 | 2 | 3 | 4 | 5 | 6 | 7; midi: number; note: string; pc: string }[] = [
+        { degree: 1, midi: 60, note: 'C', pc: 'A' },
+        { degree: 2, midi: 62, note: 'D', pc: 'S' },
+        { degree: 3, midi: 64, note: 'E', pc: 'D' },
+        { degree: 4, midi: 65, note: 'F', pc: 'F' },
+        { degree: 5, midi: 67, note: 'G', pc: 'G' },
+        { degree: 6, midi: 69, note: 'A', pc: 'H' },
+        { degree: 7, midi: 71, note: 'B', pc: 'J' },
+      ];
+      const whiteHtml = simpleKeys
+        .map((k) => {
+          const labelText = this.prefs.labelMode === 'note' ? k.note : String(k.degree);
+          const subText = this.prefs.labelMode === 'jianpu' ? k.note : '';
+          return `
+            <div class="piano-key white simple7-key" data-midi="${k.midi}" role="button" aria-label="${labelText}">
+              <span class="key-pc-hint">${k.degree} / ${k.pc}</span>
+              <span class="key-label">${labelText}</span>
+              ${subText ? `<span class="key-sub-label">${subText}</span>` : ''}
+            </div>
+          `;
+        })
+        .join('');
+      return `<div class="white-keys-layer simple7-layer">${whiteHtml}</div>`;
+    }
+
     const { keys, whiteCount } = this.keyboardWindow;
     const whiteKeys = keys.filter((k) => !k.isBlack);
     const blackKeys = keys.filter((k) => k.isBlack);
@@ -1394,6 +1511,21 @@ export class PianoLiteApp {
             <div class="setting-group">
               <div class="setting-row">
                 <div>
+                  <div class="setting-label">键盘模式</div>
+                  <div class="setting-desc">简易模式只留 1–7 单排大白键，跟弹自动匹配原曲音高</div>
+                </div>
+                <div class="segmented">
+                  ${(['standard', 'simple7'] as KeyboardLayout[])
+                    .map((layout) => {
+                      const text = layout === 'standard' ? '标准 15 键' : '简易 1–7';
+                      return `<button class="segmented-btn ${this.prefs.keyboardLayout === layout ? 'active' : ''}" data-keyboard-layout="${layout}">${text}</button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
                   <div class="setting-label">乐谱样式</div>
                   <div class="setting-desc">极简为经典简谱排布；时间格按实际拍长显示疏密与停顿</div>
                 </div>
@@ -1562,7 +1694,7 @@ export class PianoLiteApp {
                 <div>
                   <h4>触屏与键盘操作</h4>
                   <p>
-                    平板与手机横屏支持多指触控；电脑键盘中音用 <span class="kbd">A</span>–<span class="kbd">J</span>，高音用 <span class="kbd">Q</span>–<span class="kbd">U</span>，低音用 <span class="kbd">Z</span>–<span class="kbd">M</span>，按住 <span class="kbd">Shift</span> 弹升半音黑键。
+                    平板与手机横屏支持多指触控；电脑键盘中音用 <span class="kbd">A</span>–<span class="kbd">J</span>（或数字键 <span class="kbd">1</span>–<span class="kbd">7</span>），高音用 <span class="kbd">Q</span>–<span class="kbd">U</span>，低音用 <span class="kbd">Z</span>–<span class="kbd">M</span>，按住 <span class="kbd">Shift</span> 弹黑键。觉得 15 键太宽时，可点乐谱栏的<strong>「15键 / 7键」</strong>切换单排 1–7 简易大键。
                   </p>
                 </div>
               </div>
@@ -1707,6 +1839,14 @@ export class PianoLiteApp {
         return;
       }
 
+      // Keyboard layout switcher in settings (standard 15-key vs simple 1-7)
+      const kbLayout = target.closest<HTMLElement>('[data-keyboard-layout]')?.dataset
+        .keyboardLayout as KeyboardLayout | undefined;
+      if (kbLayout) {
+        this.setKeyboardLayout(kbLayout, false);
+        return;
+      }
+
       // Score style switcher in settings (compact vs timeline)
       const scoreStyle = target.closest<HTMLElement>('[data-score-style]')?.dataset.scoreStyle as
         | ScoreStyle
@@ -1792,6 +1932,12 @@ export class PianoLiteApp {
           break;
         case 'cycle-tempo':
           this.cycleTempo();
+          break;
+        case 'toggle-layout':
+          this.setKeyboardLayout(
+            this.prefs.keyboardLayout === 'simple7' ? 'standard' : 'simple7',
+            true,
+          );
           break;
         case 'dismiss-portrait':
           this.portraitDismissed = true;
