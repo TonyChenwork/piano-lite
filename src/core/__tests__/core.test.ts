@@ -12,6 +12,7 @@ import {
   parseScoreText,
 } from '../scoreParser';
 import { BUILTIN_SONGS } from '../songs';
+import { renderJianpuHTML } from '../../ui/jianpuRender';
 
 describe('notes & zero-scroll auto-window framing', () => {
   it('converts Jianpu degrees and MIDI pitches accurately', () => {
@@ -43,7 +44,7 @@ describe('notes & zero-scroll auto-window framing', () => {
 });
 
 describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
-  it('parses all 16 curated built-in songs cleanly with descriptions, accompaniment, and valid ranges', () => {
+  it('parses all 22 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
     const ids = BUILTIN_SONGS.map((s) => s.id);
     expect(ids).toEqual([
       'sunny-day',
@@ -59,11 +60,25 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'auld-lang-syne',
       'canon-variation',
       'moonlight-sonata',
-      'ode-to-joy',
       'twinkle-star',
+      'two-tigers',
+      'happy-birthday',
+      'little-bee',
+      'ode-to-joy',
       'farewell',
+      'edelweiss',
+      'amazing-grace',
+      'scarborough-fair',
     ]);
-    expect(BUILTIN_SONGS.length).toBe(16);
+    expect(BUILTIN_SONGS.length).toBe(22);
+
+    const easyCount = BUILTIN_SONGS.filter((s) => s.difficulty === '简单').length;
+    const mediumCount = BUILTIN_SONGS.filter((s) => s.difficulty === '中等').length;
+    const hardCount = BUILTIN_SONGS.filter((s) => s.difficulty === '困难').length;
+    expect(easyCount).toBe(10);
+    expect(mediumCount).toBe(6);
+    expect(hardCount).toBe(6);
+
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);
       expect(song.subtitle?.trim().length, `${song.id} subtitle`).toBeGreaterThan(0);
@@ -72,8 +87,8 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       expect(tl.accompanimentEvents.length, `${song.id} accompaniment`).toBeGreaterThan(0);
     }
 
-    // Verify only the 3 hand-aligned starter songs carry lyrics (zero misaligned MIDI lyrics or section clutter)
-    const lyricIds = ['ode-to-joy', 'twinkle-star', 'farewell'];
+    // Verify hand-aligned lyric classics carry lyrics, and zero MIDI songs carry misaligned lyrics
+    const lyricIds = ['twinkle-star', 'two-tigers', 'happy-birthday', 'little-bee', 'ode-to-joy', 'farewell', 'edelweiss'];
     for (const song of BUILTIN_SONGS) {
       if (lyricIds.includes(song.id)) {
         expect(song.hasLyrics, `${song.id} lyrics`).toBe(true);
@@ -82,6 +97,10 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
         expect(song.measures.some((m) => m.section === '精华高潮')).toBe(false);
       }
     }
+
+    // Verify octave dots render as real text glyphs so forced dark mode never hides them
+    const highDo = renderJianpuHTML(midiToJianpu(72));
+    expect(highDo).toContain('<span class="jp-dot">•</span>');
   });
 
   it('understands all common Chinese plain-text Jianpu octave & rhythm variants', () => {

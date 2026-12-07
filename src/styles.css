@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light only;
   --bg: #f5f5f7;
   --surface: #ffffff;
   --surface-glass: rgba(245, 245, 247, 0.84);
@@ -133,12 +134,32 @@ body {
 
 .song-badge {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--accent);
   background: var(--accent-soft);
   padding: 2px 7px;
   border-radius: 999px;
   flex-shrink: 0;
+}
+
+.diff-easy {
+  color: #1c7c34 !important;
+  background: rgba(52, 199, 89, 0.14) !important;
+}
+
+.diff-medium {
+  color: #9e5a00 !important;
+  background: rgba(255, 149, 0, 0.14) !important;
+}
+
+.diff-hard {
+  color: #c72017 !important;
+  background: rgba(255, 59, 48, 0.12) !important;
+}
+
+.diff-custom {
+  color: var(--text-secondary) !important;
+  background: var(--surface-subtle) !important;
 }
 
 .audio-dot {
@@ -737,8 +758,8 @@ body {
 
 .jp-dots {
   display: flex;
-  gap: 2px;
-  height: 4px;
+  gap: 1.5px;
+  height: 6px;
   align-items: center;
   justify-content: center;
 }
@@ -751,11 +772,36 @@ body {
   margin-top: 1.5px;
 }
 
+/* Text-glyph dot (no background fill) so OS/browser Force Dark Mode always inverts it identically to the numeral */
 .jp-dot {
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 50%;
-  background: currentColor;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 5px;
+  height: 5px;
+  font-family: Arial, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: currentColor;
+  user-select: none;
+}
+
+.key-label .jp-dots {
+  height: 7px;
+  gap: 2px;
+}
+
+.key-label .jp-dot {
+  width: 6px;
+  height: 6px;
+  font-size: 11.5px;
+}
+
+.piano-key.black .key-label .jp-dot {
+  width: 5px;
+  height: 5px;
+  font-size: 9.5px;
 }
 
 .jp-aug-dot {
@@ -770,10 +816,10 @@ body {
   position: absolute;
   left: 1px;
   right: 1px;
-  height: 1.5px;
-  background: currentColor;
+  height: 0;
+  border-bottom: 1.5px solid currentColor;
   border-radius: 1px;
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .jp-beam-1 {
@@ -1113,20 +1159,91 @@ body {
 }
 
 /* Apple Music-Style Wide Library Picker */
+.library-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 11px 20px;
+  border-bottom: 1px solid var(--border);
+  background: #fafafc;
+  flex-shrink: 0;
+}
+
 .library-tabs {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 20px 10px;
-  border-bottom: 1px solid var(--border);
-  background: #fafafc;
   overflow-x: auto;
-  flex-shrink: 0;
   scrollbar-width: none;
 }
 
 .library-tabs::-webkit-scrollbar {
   display: none;
+}
+
+.library-diff-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.library-diff-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.library-diff-pill {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.library-diff-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.library-diff-pill.active {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.library-diff-pill.tone-easy.active {
+  background: #28a745;
+  border-color: #28a745;
+  color: #ffffff;
+}
+
+.library-diff-pill.tone-medium.active {
+  background: #e68a00;
+  border-color: #e68a00;
+  color: #ffffff;
+}
+
+.library-diff-pill.tone-hard.active {
+  background: #d9382e;
+  border-color: #d9382e;
+  color: #ffffff;
+}
+
+.library-empty {
+  text-align: center;
+  padding: 40px 20px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
 }
 
 .library-tab {

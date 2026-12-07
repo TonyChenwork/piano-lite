@@ -18,13 +18,13 @@ export function renderJianpuHTML(info: JianpuInfo, opts: JianpuRenderOptions | b
 
   const topDots =
     info.octaveOffset > 0
-      ? `<span class="jp-dots top">${'<span class="jp-dot"></span>'.repeat(Math.min(2, info.octaveOffset))}</span>`
-      : '<span class="jp-dots top"></span>';
+      ? `<span class="jp-dots top" aria-hidden="true">${'<span class="jp-dot">•</span>'.repeat(Math.min(2, info.octaveOffset))}</span>`
+      : '<span class="jp-dots top" aria-hidden="true"></span>';
 
   const bottomDots =
     info.octaveOffset < 0
-      ? `<span class="jp-dots bottom">${'<span class="jp-dot"></span>'.repeat(Math.min(2, -info.octaveOffset))}</span>`
-      : '<span class="jp-dots bottom"></span>';
+      ? `<span class="jp-dots bottom" aria-hidden="true">${'<span class="jp-dot">•</span>'.repeat(Math.min(2, -info.octaveOffset))}</span>`
+      : '<span class="jp-dots bottom" aria-hidden="true"></span>';
 
   const sharp = info.sharp ? '<span class="jp-sharp">#</span>' : '';
   const augDot = options.dotted ? '<span class="jp-aug-dot">·</span>' : '';

@@ -20,10 +20,12 @@ import {
 import {
   exportSongToText,
   getSongVersionView,
+  normalizeSongDifficulty,
   parseScoreText,
   type ScoreNote,
   type Song,
   type SongCategory,
+  type SongDifficulty,
   type SongVersion,
 } from './core/scoreParser';
 import { BUILTIN_SONGS, IMPORT_SAMPLE_TEXT } from './core/songs';
@@ -78,6 +80,7 @@ export class PianoLiteApp {
   private activeModal: ActiveModal = null;
   private importTab: 'midi' | 'text' = 'midi';
   private libraryCategory: '全部' | SongCategory = '全部';
+  private libraryDifficulty: '全部' | '简单' | '中等' | '困难' = '全部';
   private portraitDismissed = false;
   private toastTimer: number | null = null;
   private toastText: string | null = null;
@@ -758,7 +761,7 @@ export class PianoLiteApp {
           <button class="song-trigger" data-action="open-songs" title="切换曲目">
             <span class="audio-dot ${this.audioState}" data-role="audio-dot"></span>
             <span class="song-trigger-title">${this.escapeHtml(this.currentSong.title)}</span>
-            <span class="song-badge">${this.escapeHtml(this.currentSong.difficulty)}</span>
+            <span class="song-badge ${this.getDifficultyClass(this.currentSong.difficulty)}">${this.escapeHtml(this.getDifficultyLabel(this.currentSong.difficulty))}</span>
             ${ICONS.chevronDown}
           </button>
         </div>
@@ -1091,14 +1094,40 @@ export class PianoLiteApp {
     return '';
   }
 
+  private getDifficultyLabel(diff: SongDifficulty | string | undefined): SongDifficulty {
+    return normalizeSongDifficulty(diff) ?? '自定义';
+  }
+
+  private getDifficultyClass(diff: SongDifficulty | string | undefined): string {
+    const label = this.getDifficultyLabel(diff);
+    if (label === '简单') return 'diff-easy';
+    if (label === '中等') return 'diff-medium';
+    if (label === '困难') return 'diff-hard';
+    return 'diff-custom';
+  }
+
   private renderSongsModalHTML(): string {
     const allSongs = this.getAllSongs();
     const categories: ('全部' | SongCategory)[] = ['全部', '流行热歌', '古典名曲', '动漫影视', '我的导入'];
+    const difficulties: ('全部' | '简单' | '中等' | '困难')[] = ['全部', '简单', '中等', '困难'];
 
-    const filteredSongs =
+    const catSongs =
       this.libraryCategory === '全部'
         ? allSongs
         : allSongs.filter((s) => s.category === this.libraryCategory);
+
+    const diffRank: Record<SongDifficulty, number> = { 简单: 0, 中等: 1, 困难: 2, 自定义: 3 };
+    const filteredSongs = (
+      this.libraryDifficulty === '全部'
+        ? catSongs
+        : catSongs.filter((s) => this.getDifficultyLabel(s.difficulty) === this.libraryDifficulty)
+    )
+      .slice()
+      .sort(
+        (a, b) =>
+          diffRank[this.getDifficultyLabel(a.difficulty)] -
+          diffRank[this.getDifficultyLabel(b.difficulty)],
+      );
 
     const getCatClass = (cat: SongCategory) => {
       if (cat === '流行热歌') return 'cat-pop';
@@ -1112,6 +1141,8 @@ export class PianoLiteApp {
       const isSelected = song.id === this.masterSong.id;
       const initial = song.title.slice(0, 1);
       const effBpm = this.getEffectiveBpm(song);
+      const diffLabel = this.getDifficultyLabel(song.difficulty);
+      const diffClass = this.getDifficultyClass(song.difficulty);
 
       return `
         <div class="library-card ${isSelected ? 'selected' : ''}" data-select-song="${song.id}">
@@ -1121,6 +1152,7 @@ export class PianoLiteApp {
             <div class="library-card-artist">${this.escapeHtml(song.artist ?? song.category)}</div>
             ${song.subtitle ? `<div class="library-card-desc">${this.escapeHtml(song.subtitle)}</div>` : ''}
             <div class="library-card-tags">
+              <span class="micro-tag ${diffClass}">${diffLabel}</span>
               <span class="micro-tag">${effBpm} BPM</span>
               ${song.hasLyrics ? '<span class="micro-tag accent">含歌词</span>' : ''}
               ${song.hasHighlightVersion ? '<span class="micro-tag accent">精简/完整</span>' : ''}
@@ -1152,23 +1184,48 @@ export class PianoLiteApp {
             </div>
           </div>
 
-          <div class="library-tabs" role="tablist">
-            ${categories
-              .map((cat) => {
-                const count =
-                  cat === '全部'
-                    ? allSongs.length
-                    : allSongs.filter((s) => s.category === cat).length;
-                if (cat === '我的导入' && count === 0) return '';
-                return `<button class="library-tab ${this.libraryCategory === cat ? 'active' : ''}" data-lib-cat="${cat}">${cat} (${count})</button>`;
-              })
-              .join('')}
+          <div class="library-filters">
+            <div class="library-tabs" role="tablist" aria-label="曲目分类">
+              ${categories
+                .map((cat) => {
+                  const count =
+                    cat === '全部'
+                      ? allSongs.length
+                      : allSongs.filter((s) => s.category === cat).length;
+                  if (cat === '我的导入' && count === 0) return '';
+                  return `<button class="library-tab ${this.libraryCategory === cat ? 'active' : ''}" data-lib-cat="${cat}">${cat} (${count})</button>`;
+                })
+                .join('')}
+            </div>
+
+            <div class="library-diff-bar" role="tablist" aria-label="难度筛选">
+              ${difficulties
+                .map((diff) => {
+                  const count =
+                    diff === '全部'
+                      ? catSongs.length
+                      : catSongs.filter((s) => this.getDifficultyLabel(s.difficulty) === diff).length;
+                  const text = diff === '全部' ? '全部难度' : diff;
+                  const tone =
+                    diff === '简单'
+                      ? 'tone-easy'
+                      : diff === '中等'
+                        ? 'tone-medium'
+                        : diff === '困难'
+                          ? 'tone-hard'
+                          : '';
+                  return `<button class="library-diff-pill ${tone} ${this.libraryDifficulty === diff ? 'active' : ''}" data-lib-diff="${diff}">${text} (${count})</button>`;
+                })
+                .join('')}
+            </div>
           </div>
 
           <div class="modal-body">
-            <div class="library-grid">
-              ${filteredSongs.map((s) => renderCard(s)).join('')}
-            </div>
+            ${
+              filteredSongs.length > 0
+                ? `<div class="library-grid">${filteredSongs.map((s) => renderCard(s)).join('')}</div>`
+                : `<div class="library-empty">当前分类下暂无「${this.libraryDifficulty}」难度曲目，可切换其他难度或分类查看。</div>`
+            }
           </div>
         </div>
       </div>
@@ -1616,6 +1673,16 @@ export class PianoLiteApp {
         | undefined;
       if (libCat) {
         this.libraryCategory = libCat;
+        this.render();
+        return;
+      }
+
+      // Library difficulty filter pill
+      const libDiff = target.closest<HTMLElement>('[data-lib-diff]')?.dataset.libDiff as
+        | ('全部' | '简单' | '中等' | '困难')
+        | undefined;
+      if (libDiff) {
+        this.libraryDifficulty = libDiff;
         this.render();
         return;
       }

@@ -2,7 +2,17 @@ import type { AccompanimentEvent, AccompanimentStyle } from './chords';
 import { formatJianpuPlain, isBlackKey, jianpuToMidi, midiToJianpu } from './notes';
 import { parseTimeSignatureBeats } from './scheduler';
 
-export type SongDifficulty = '入门' | '进阶' | '流行' | '自定义';
+export type SongDifficulty = '简单' | '中等' | '困难' | '自定义';
+
+export function normalizeSongDifficulty(raw: string | undefined): SongDifficulty | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim();
+  if (v === '简单' || v === '入门') return '简单';
+  if (v === '中等' || v === '进阶' || v === '流行') return '中等';
+  if (v === '困难') return '困难';
+  if (v === '自定义') return '自定义';
+  return undefined;
+}
 export type SongCategory = '流行热歌' | '古典名曲' | '动漫影视' | '我的导入';
 export type SongVersion = 'highlight' | 'full';
 
@@ -241,7 +251,7 @@ function tryParseJsonScore(input: string, options: ParseOptions): ParseResult | 
       fallbackBpm: typeof parsed.bpm === 'number' ? parsed.bpm : options.fallbackBpm,
       fallbackDifficulty:
         typeof parsed.difficulty === 'string'
-          ? (parsed.difficulty as SongDifficulty)
+          ? normalizeSongDifficulty(parsed.difficulty) ?? options.fallbackDifficulty
           : options.fallbackDifficulty,
       fallbackTip: typeof parsed.tip === 'string' ? parsed.tip : options.fallbackTip,
     });
@@ -397,8 +407,9 @@ export function parseScoreText(rawInput: string, options: ParseOptions = {}): Pa
       } else if (key === '拍号' || key === 'time') {
         timeSignature = val;
       } else if (key === '难度' || key === 'difficulty') {
-        if (val === '入门' || val === '进阶' || val === '流行' || val === '自定义') {
-          difficulty = val;
+        const normalized = normalizeSongDifficulty(val);
+        if (normalized) {
+          difficulty = normalized;
         }
       } else if (key === '说明' || key === '提示' || key === 'tip' || key === 'note') {
         tip = val;
