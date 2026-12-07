@@ -1063,9 +1063,8 @@ export class PianoLiteApp {
     const inner = note.midis
       .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
       .join('');
-    const lyricHtml = note.lyric ? `<span class="note-lyric">${this.escapeHtml(note.lyric)}</span>` : '';
 
-    return `<span class="note-token compact-token ${note.lyric ? 'has-lyric' : ''}" data-step="${note.stepIndex}"><span class="note-token-top">${inner}${dashes}</span>${lyricHtml}</span>`;
+    return `<span class="note-token compact-token" data-step="${note.stepIndex}"><span class="note-token-top">${inner}${dashes}</span></span>`;
   }
 
   private renderTimelineNoteHTML(
@@ -1084,16 +1083,14 @@ export class PianoLiteApp {
     const inner = note.midis
       .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
       .join('');
-    const lyricHtml = note.lyric ? `<span class="note-lyric">${this.escapeHtml(note.lyric)}</span>` : '';
 
     return `
       <span
-        class="note-token timeline-pill ${isLong ? 'is-long' : ''} ${note.lyric ? 'has-lyric' : ''}"
+        class="note-token timeline-pill ${isLong ? 'is-long' : ''}"
         data-step="${note.stepIndex}"
         style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%;"
       >
         <span class="note-token-top">${inner}</span>
-        ${lyricHtml}
       </span>
     `;
   }
@@ -1278,7 +1275,6 @@ export class PianoLiteApp {
             <div class="library-card-tags">
               <span class="micro-tag ${diffClass}">${diffLabel}</span>
               <span class="micro-tag">${effBpm} BPM</span>
-              ${song.hasLyrics ? '<span class="micro-tag accent">含歌词</span>' : ''}
               ${song.hasHighlightVersion ? '<span class="micro-tag accent">精简/完整</span>' : ''}
               ${!song.usesAccidentals ? '<span class="micro-tag">纯白键</span>' : ''}
             </div>

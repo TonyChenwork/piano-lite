@@ -87,15 +87,10 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       expect(tl.accompanimentEvents.length, `${song.id} accompaniment`).toBeGreaterThan(0);
     }
 
-    // Verify hand-aligned lyric classics carry lyrics, and zero MIDI songs carry misaligned lyrics
-    const lyricIds = ['twinkle-star', 'two-tigers', 'happy-birthday', 'little-bee', 'ode-to-joy', 'farewell', 'edelweiss'];
+    // Verify all built-in songs are pure Jianpu with zero lyrics or section clutter
     for (const song of BUILTIN_SONGS) {
-      if (lyricIds.includes(song.id)) {
-        expect(song.hasLyrics, `${song.id} lyrics`).toBe(true);
-      } else {
-        expect(song.hasLyrics, `${song.id} no misaligned lyrics`).toBe(false);
-        expect(song.measures.some((m) => m.section === '精华高潮')).toBe(false);
-      }
+      expect(song.hasLyrics, `${song.id} no lyrics`).toBe(false);
+      expect(song.measures.some((m) => m.section === '精华高潮')).toBe(false);
     }
 
     // Verify octave dots render as real text glyphs so forced dark mode never hides them
@@ -350,10 +345,9 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(Math.abs(tl.totalDurationSec - 100.0)).toBeLessThan(0.0001);
   });
 
-  it('supports aligned lyrics, left-hand chord voicings, and Highlight vs Full slicing', () => {
+  it('supports left-hand chord voicings and Highlight vs Full slicing', () => {
     const ode = BUILTIN_SONGS.find((s) => s.id === 'ode-to-joy')!;
-    expect(ode.hasLyrics).toBe(true);
-    expect(ode.playableSteps.slice(0, 4).map((n) => n.lyric)).toEqual(['欢', '乐', '女', '神']);
+    expect(ode.hasLyrics).toBe(false);
 
     const sunny = BUILTIN_SONGS.find((s) => s.id === 'sunny-day')!;
     expect(sunny.hasHighlightVersion).toBe(true);
