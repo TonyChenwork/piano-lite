@@ -17,13 +17,92 @@ export interface MeasureTimeSpan {
   totalBeats: number;
 }
 
+export interface NoteAnchor {
+  stepIndex: number;
+  measureIndex: number;
+  /** Exact visual left percentage inside `.measure-track` (0..96), matching DOM pill `left` */
+  leftPct: number;
+  /** Exact 1× start timestamp in seconds */
+  startSec: number;
+  /** Exact 1× sounding duration in seconds */
+  durationSec: number;
+}
+
 export interface SongTimeline {
   events: TimelineEvent[];
   accompanimentEvents: AccompanimentEvent[];
   measureSpans: MeasureTimeSpan[];
+  noteAnchors: NoteAnchor[];
   totalDurationSec: number;
   beatsPerBar: number;
   beatSecAt1x: number;
+}
+
+/**
+ * Resolves a 1× song timestamp (seconds) into exact `{ measureIndex, leftPct }` (0.5..99.5)
+ * anchored directly to each note's exact DOM horizontal position — guaranteeing ZERO drift
+ * even across sparse bars, long rests, or MIDI tempo changes (e.g. "约会 デート" bar 6 -> 7).
+ */
+export function resolvePlayheadFromAnchors(
+  anchors: NoteAnchor[],
+  songTimeSec: number,
+): { measureIndex: number; leftPct: number } | null {
+  if (anchors.length === 0) return null;
+
+  const first = anchors[0];
+  if (songTimeSec <= first.startSec) {
+    if (first.startSec > 0.05 && first.leftPct > 0.5) {
+      const frac = Math.max(0, Math.min(1, songTimeSec / first.startSec));
+      return { measureIndex: first.measureIndex, leftPct: 0.5 + frac * (first.leftPct - 0.5) };
+    }
+    return { measureIndex: first.measureIndex, leftPct: Math.max(0.5, first.leftPct) };
+  }
+
+  let lo = 0;
+  let hi = anchors.length - 1;
+  let idx = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (anchors[mid].startSec <= songTimeSec) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  const a = anchors[idx];
+  if (idx === anchors.length - 1) {
+    const dur = Math.max(0.2, a.durationSec);
+    const frac = Math.max(0, Math.min(1, (songTimeSec - a.startSec) / dur));
+    const endPct = Math.min(99.5, a.leftPct + Math.max(8, (100 - a.leftPct) * 0.65));
+    return { measureIndex: a.measureIndex, leftPct: a.leftPct + frac * (endPct - a.leftPct) };
+  }
+
+  const b = anchors[idx + 1];
+  const gap = Math.max(0.001, b.startSec - a.startSec);
+  const rel = Math.max(0, Math.min(gap, songTimeSec - a.startSec));
+
+  if (a.measureIndex === b.measureIndex) {
+    const frac = rel / gap;
+    const leftPct = a.leftPct + frac * (b.leftPct - a.leftPct);
+    return { measureIndex: a.measureIndex, leftPct: Math.max(0.5, Math.min(99.5, leftPct)) };
+  }
+
+  // Smooth cross-bar handoff proportional to remaining distance in bar A vs leading gap in bar B
+  const distA = Math.max(4, 100 - a.leftPct);
+  const distB = Math.max(2, b.leftPct);
+  const splitRel = gap * (distA / (distA + distB));
+
+  if (rel < splitRel) {
+    const frac = rel / Math.max(0.001, splitRel);
+    const leftPct = a.leftPct + frac * (99.5 - a.leftPct);
+    return { measureIndex: a.measureIndex, leftPct: Math.max(0.5, Math.min(99.5, leftPct)) };
+  }
+
+  const frac = (rel - splitRel) / Math.max(0.001, gap - splitRel);
+  const leftPct = 0.5 + frac * Math.max(0, b.leftPct - 0.5);
+  return { measureIndex: b.measureIndex, leftPct: Math.max(0.5, Math.min(99.5, leftPct)) };
 }
 
 /**
@@ -59,6 +138,37 @@ export function resolvePlayheadPosition(
   const dur = Math.max(0.001, span.endSec - span.startSec);
   const progress = Math.max(0, Math.min(1, (songTimeSec - span.startSec) / dur));
   return { measureIndex: span.measureIndex, progress };
+}
+
+function buildNoteAnchors(song: Song, events: TimelineEvent[], defaultBeats: number): NoteAnchor[] {
+  const eventByStep = new Map<number, TimelineEvent>();
+  for (const ev of events) {
+    eventByStep.set(ev.stepIndex, ev);
+  }
+
+  const anchors: NoteAnchor[] = [];
+  for (const measure of song.measures) {
+    const totalBeats = Math.max(1, measure.totalBeats ?? defaultBeats);
+    let fallbackCursor = 0;
+    for (const note of measure.notes) {
+      const startBeat = typeof note.beatOffset === 'number' ? note.beatOffset : fallbackCursor;
+      if (!note.isRest && note.stepIndex >= 0) {
+        const ev = eventByStep.get(note.stepIndex);
+        if (ev) {
+          const leftPct = Math.max(0, Math.min(96, (startBeat / totalBeats) * 100));
+          anchors.push({
+            stepIndex: note.stepIndex,
+            measureIndex: measure.index,
+            leftPct,
+            startSec: ev.startSec,
+            durationSec: ev.durationSec,
+          });
+        }
+      }
+      fallbackCursor += note.duration;
+    }
+  }
+  return anchors;
 }
 
 export function parseTimeSignatureBeats(timeSignature: string): number {
@@ -178,6 +288,7 @@ export function buildSongTimeline(song: Song, overrideBpm?: number): SongTimelin
       events,
       accompanimentEvents,
       measureSpans,
+      noteAnchors: buildNoteAnchors(song, events, beatsPerBar),
       totalDurationSec: maxEnd,
       beatsPerBar,
       beatSecAt1x: beatSec,
@@ -231,6 +342,7 @@ export function buildSongTimeline(song: Song, overrideBpm?: number): SongTimelin
     events,
     accompanimentEvents,
     measureSpans,
+    noteAnchors: buildNoteAnchors(song, events, beatsPerBar),
     totalDurationSec: cursorBeats * beatSec,
     beatsPerBar,
     beatSecAt1x: beatSec,

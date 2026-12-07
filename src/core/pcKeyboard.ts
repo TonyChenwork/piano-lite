@@ -103,6 +103,11 @@ export class PcKeyboardController {
     }
   }
 
+  /** Returns true if a physical key code is bound to piano playback (even on auto-repeat). */
+  isMappedCode(code: string): boolean {
+    return Object.prototype.hasOwnProperty.call(CODE_MAP, code);
+  }
+
   handleKeyDown(e: KeyEventLike): number | null {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return null;
     const binding = CODE_MAP[e.code];

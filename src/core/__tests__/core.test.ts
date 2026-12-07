@@ -4,7 +4,12 @@ import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImpor
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
 import { PcKeyboardController, midiToPcKeyHint } from '../pcKeyboard';
 import { PointerPianoController } from '../pointerEngine';
-import { buildSongTimeline, resolvePlayheadPosition, TapTempoMeter } from '../scheduler';
+import {
+  buildSongTimeline,
+  resolvePlayheadFromAnchors,
+  resolvePlayheadPosition,
+  TapTempoMeter,
+} from '../scheduler';
 import { DEFAULT_PREFS } from '../storage';
 import {
   exportSongToJson,
@@ -225,6 +230,8 @@ describe('PcKeyboardController — Jianpu mapping & Shift safety', () => {
     expect(ctrl.handleKeyDown({ code: 'KeyQ', shiftKey: true })).toBe(60);
     expect(ctrl.handleKeyUp({ code: 'KeyQ' })).toBe(60);
     expect(ctrl.handleKeyDown({ code: 'Digit5' })).toBe(67);
+    expect(ctrl.isMappedCode('Numpad2')).toBe(true);
+    expect(ctrl.isMappedCode('Numpad3')).toBe(true);
     ctrl.setSimple7Mode(false);
 
     ctrl.releaseAll();
@@ -377,5 +384,16 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     const endPos = resolvePlayheadPosition(sunnyTl.measureSpans, sunnyTl.totalDurationSec + 1);
     expect(endPos?.measureIndex).toBe(sunny.measures.length - 1);
     expect(endPos?.progress).toBe(1);
+
+    // Verify note-anchored playhead stays 100% locked even after sparse gap bars (e.g. "约会 デート" bar 6 -> 7)
+    const dateSong = BUILTIN_SONGS.find((s) => s.id === 'date-your-name')!;
+    const dateTl = buildSongTimeline(dateSong);
+    expect(dateTl.noteAnchors.length).toBe(dateSong.playableSteps.length);
+    for (let i = 0; i < Math.min(80, dateTl.noteAnchors.length); i++) {
+      const a = dateTl.noteAnchors[i];
+      const resolved = resolvePlayheadFromAnchors(dateTl.noteAnchors, a.startSec);
+      expect(resolved?.measureIndex).toBe(a.measureIndex);
+      expect(resolved?.leftPct).toBeCloseTo(Math.max(0.5, a.leftPct), 2);
+    }
   });
 });

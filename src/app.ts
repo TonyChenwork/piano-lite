@@ -15,7 +15,7 @@ import {
   formatDurationMMSS,
   HardwareScoreScheduler,
   parseTimeSignatureBeats,
-  resolvePlayheadPosition,
+  resolvePlayheadFromAnchors,
   TapTempoMeter,
   type SongTimeline,
   type TimelineEvent,
@@ -491,15 +491,13 @@ export class PianoLiteApp {
     this.playheadMeasureIdx = -1;
   }
 
-  private renderPlayheadAtTime(songTimeSec: number, mode: 'guided' | 'demo'): void {
+  private mountPlayhead(measureIndex: number, leftPct: number, mode: 'guided' | 'demo'): void {
     if (this.prefs.scoreStyle !== 'timeline') {
       this.clearPlayhead();
       return;
     }
-    const pos = resolvePlayheadPosition(this.currentTimeline.measureSpans, songTimeSec);
-    if (!pos) return;
 
-    const measureEl = this.measureElements.get(pos.measureIndex);
+    const measureEl = this.measureElements.get(measureIndex);
     const trackEl = measureEl?.querySelector<HTMLElement>('.measure-track');
     if (!trackEl) return;
 
@@ -509,16 +507,26 @@ export class PianoLiteApp {
     }
     this.playheadEl.classList.toggle('is-demo', mode === 'demo');
 
-    if (this.playheadMeasureIdx !== pos.measureIndex || this.playheadEl.parentElement !== trackEl) {
+    if (this.playheadMeasureIdx !== measureIndex || this.playheadEl.parentElement !== trackEl) {
       trackEl.appendChild(this.playheadEl);
-      this.playheadMeasureIdx = pos.measureIndex;
+      this.playheadMeasureIdx = measureIndex;
       if (mode === 'demo' && measureEl) {
         this.scrollTokenIntoScoreView(measureEl);
       }
     }
 
-    const clampedPct = Math.max(0.5, Math.min(99.5, pos.progress * 100));
+    const clampedPct = Math.max(0.5, Math.min(99.5, leftPct));
     this.playheadEl.style.left = `${clampedPct.toFixed(2)}%`;
+  }
+
+  private renderPlayheadAtTime(songTimeSec: number, mode: 'guided' | 'demo'): void {
+    if (this.prefs.scoreStyle !== 'timeline') {
+      this.clearPlayhead();
+      return;
+    }
+    const pos = resolvePlayheadFromAnchors(this.currentTimeline.noteAnchors, songTimeSec);
+    if (!pos) return;
+    this.mountPlayhead(pos.measureIndex, pos.leftPct, mode);
   }
 
   private snapPlayheadToGuidedStep(): void {
@@ -527,20 +535,23 @@ export class PianoLiteApp {
       this.clearPlayhead();
       return;
     }
-    const events = this.currentTimeline.events;
-    if (events.length === 0) {
+    const anchors = this.currentTimeline.noteAnchors;
+    if (anchors.length === 0) {
       this.clearPlayhead();
       return;
     }
-    const targetTime = this.completed
-      ? this.currentTimeline.totalDurationSec
-      : (events[this.currentStepIndex]?.startSec ?? 0);
-    this.renderPlayheadAtTime(targetTime, 'guided');
+    if (this.completed) {
+      const last = anchors[anchors.length - 1];
+      this.mountPlayhead(last.measureIndex, Math.min(99.5, last.leftPct + 10), 'guided');
+      return;
+    }
+    const cur = anchors[this.currentStepIndex] ?? anchors[0];
+    this.mountPlayhead(cur.measureIndex, cur.leftPct, 'guided');
   }
 
   /**
    * After hitting note `fromStepIdx`, smoothly glides the ultra-thin playhead at real song tempo
-   * toward `toStepIdx` and waits gently at its left edge — giving beginners an intuitive time feel!
+   * from `fromStepIdx`'s exact anchor to `toStepIdx`'s exact anchor and locks onto its left edge!
    */
   private startGuidedPlayheadGlide(fromStepIdx: number, toStepIdx: number): void {
     this.stopGuidedPlayheadGlide();
@@ -548,14 +559,16 @@ export class PianoLiteApp {
       this.clearPlayhead();
       return;
     }
-    const events = this.currentTimeline.events;
-    const t0 = events[fromStepIdx]?.startSec;
-    const t1 = events[toStepIdx]?.startSec;
-    if (typeof t0 !== 'number' || typeof t1 !== 'number' || t1 <= t0 + 0.025) {
+    const anchors = this.currentTimeline.noteAnchors;
+    const fromAnchor = anchors[fromStepIdx];
+    const toAnchor = anchors[toStepIdx];
+    if (!fromAnchor || !toAnchor || toAnchor.startSec <= fromAnchor.startSec + 0.025) {
       this.snapPlayheadToGuidedStep();
       return;
     }
 
+    const t0 = fromAnchor.startSec;
+    const t1 = toAnchor.startSec;
     const startWallMs = performance.now();
     const speed = Math.max(0.25, this.prefs.tempoMultiplier);
     const tick = (nowMs: number) => {
@@ -566,14 +579,14 @@ export class PianoLiteApp {
       const elapsedSongSec = ((nowMs - startWallMs) / 1000) * speed;
       const t = t0 + elapsedSongSec;
       if (t >= t1) {
-        this.renderPlayheadAtTime(t1, 'guided');
+        this.mountPlayhead(toAnchor.measureIndex, toAnchor.leftPct, 'guided');
         this.guidedGlideRafId = null;
         return;
       }
       this.renderPlayheadAtTime(t, 'guided');
       this.guidedGlideRafId = window.requestAnimationFrame(tick);
     };
-    this.renderPlayheadAtTime(t0, 'guided');
+    this.mountPlayhead(fromAnchor.measureIndex, fromAnchor.leftPct, 'guided');
     this.guidedGlideRafId = window.requestAnimationFrame(tick);
   }
 
@@ -897,14 +910,18 @@ export class PianoLiteApp {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        this.toggleDemo();
+        if (!e.repeat) {
+          this.toggleDemo();
+        }
         return;
       }
 
-      const midi = this.pcKeyCtrl.handleKeyDown(e);
-      if (midi !== null) {
+      // Always prevent default scrolling on mapped piano keys (especially Numpad 1–7 on long-press repeat!)
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && this.pcKeyCtrl.isMappedCode(e.code)) {
         e.preventDefault();
       }
+
+      this.pcKeyCtrl.handleKeyDown(e);
     });
 
     window.addEventListener('keyup', (e) => {
