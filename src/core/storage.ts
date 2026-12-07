@@ -6,6 +6,7 @@ export type ScoreStyle = 'compact' | 'timeline';
 export type KeyboardLayout = 'standard' | 'simple7';
 
 export interface UserPreferences {
+  prefsVersion?: number;
   playMode: PlayMode;
   songVersion: SongVersion;
   scoreStyle: ScoreStyle;
@@ -23,6 +24,7 @@ export interface UserPreferences {
 }
 
 const PREFS_KEY = 'pianolite:prefs:v1';
+const CURRENT_PREFS_VERSION = 2;
 const CUSTOM_SONGS_KEY = 'pianolite:custom-songs:v1';
 
 interface StoredSongRecord {
@@ -40,9 +42,10 @@ interface StoredSongRecord {
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
+  prefsVersion: CURRENT_PREFS_VERSION,
   playMode: 'guided',
   songVersion: 'highlight',
-  scoreStyle: 'compact',
+  scoreStyle: 'timeline',
   keyboardLayout: 'standard',
   labelMode: 'jianpu',
   dimUnusedBlackKeys: true,
@@ -60,7 +63,7 @@ export function loadPreferences(): UserPreferences {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return { ...DEFAULT_PREFS, bpmOverrides: {} };
     const parsed = JSON.parse(raw) as Partial<UserPreferences>;
-    return {
+    const merged: UserPreferences = {
       ...DEFAULT_PREFS,
       ...parsed,
       bpmOverrides: {
@@ -68,6 +71,12 @@ export function loadPreferences(): UserPreferences {
         ...(parsed.bpmOverrides ?? {}),
       },
     };
+    // One-time migration to v2 default: open in proportional timeline mode (with ultra-thin playhead)
+    if (!parsed.prefsVersion || parsed.prefsVersion < CURRENT_PREFS_VERSION) {
+      merged.scoreStyle = 'timeline';
+      merged.prefsVersion = CURRENT_PREFS_VERSION;
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_PREFS, bpmOverrides: {} };
   }

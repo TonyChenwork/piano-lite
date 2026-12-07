@@ -15,7 +15,9 @@ import {
   formatDurationMMSS,
   HardwareScoreScheduler,
   parseTimeSignatureBeats,
+  resolvePlayheadPosition,
   TapTempoMeter,
+  type SongTimeline,
   type TimelineEvent,
 } from './core/scheduler';
 import {
@@ -76,6 +78,10 @@ export class PianoLiteApp {
   private demoPlaying = false;
   private demoActiveNoteEl: HTMLElement | null = null;
   private demoActiveMidis = new Set<number>();
+  private currentTimeline: SongTimeline;
+  private playheadEl: HTMLElement | null = null;
+  private playheadMeasureIdx = -1;
+  private guidedGlideRafId: number | null = null;
 
   // Tap Tempo calibration
   private tapMeter = new TapTempoMeter();
@@ -109,6 +115,7 @@ export class PianoLiteApp {
     this.customSongs = loadCustomSongs();
     this.masterSong = this.findSongById(this.prefs.selectedSongId) ?? BUILTIN_SONGS[0];
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+    this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
     this.keyboardWindow = this.buildWindowForCurrentSong();
 
     this.audio = new PianoAudioEngine((state) => {
@@ -119,6 +126,7 @@ export class PianoLiteApp {
 
     this.scheduler = new HardwareScoreScheduler(this.audio, {
       onActiveEventChange: (ev) => this.handleDemoEventVisual(ev),
+      onTimeUpdate: (songTimeAt1x) => this.handleDemoTimeUpdate(songTimeAt1x),
       onCountInBeat: (beat, total) => this.showToast(`预备拍 ${beat} / ${total}`),
       onComplete: () => {
         this.demoPlaying = false;
@@ -438,6 +446,134 @@ export class PianoLiteApp {
       const pct = total > 0 ? (shownDone / total) * 100 : 0;
       this.progressFillEl.style.width = `${pct.toFixed(1)}%`;
     }
+
+    // Update ultra-thin real-time playhead needle (Timeline mode only; compact mode stays uncluttered)
+    if (!this.demoPlaying) {
+      if (fullRefresh || prevStepIdx < 0 || this.completed) {
+        this.snapPlayheadToGuidedStep();
+      } else {
+        this.startGuidedPlayheadGlide(prevStepIdx, this.currentStepIndex);
+      }
+    }
+  }
+
+  private refreshCurrentTimeline(): void {
+    this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
+  }
+
+  private stopGuidedPlayheadGlide(): void {
+    if (this.guidedGlideRafId !== null) {
+      window.cancelAnimationFrame(this.guidedGlideRafId);
+      this.guidedGlideRafId = null;
+    }
+  }
+
+  private clearPlayhead(): void {
+    this.stopGuidedPlayheadGlide();
+    if (this.playheadEl) {
+      this.playheadEl.remove();
+      this.playheadEl = null;
+    }
+    this.playheadMeasureIdx = -1;
+  }
+
+  private renderPlayheadAtTime(songTimeSec: number, mode: 'guided' | 'demo'): void {
+    if (this.prefs.scoreStyle !== 'timeline') {
+      this.clearPlayhead();
+      return;
+    }
+    const pos = resolvePlayheadPosition(this.currentTimeline.measureSpans, songTimeSec);
+    if (!pos) return;
+
+    const measureEl = this.measureElements.get(pos.measureIndex);
+    const trackEl = measureEl?.querySelector<HTMLElement>('.measure-track');
+    if (!trackEl) return;
+
+    if (!this.playheadEl) {
+      this.playheadEl = document.createElement('div');
+      this.playheadEl.className = 'score-playhead';
+    }
+    this.playheadEl.classList.toggle('is-demo', mode === 'demo');
+
+    if (this.playheadMeasureIdx !== pos.measureIndex || this.playheadEl.parentElement !== trackEl) {
+      trackEl.appendChild(this.playheadEl);
+      this.playheadMeasureIdx = pos.measureIndex;
+      if (mode === 'demo' && measureEl) {
+        this.scrollTokenIntoScoreView(measureEl);
+      }
+    }
+
+    const clampedPct = Math.max(0.5, Math.min(99.5, pos.progress * 100));
+    this.playheadEl.style.left = `${clampedPct.toFixed(2)}%`;
+  }
+
+  private snapPlayheadToGuidedStep(): void {
+    this.stopGuidedPlayheadGlide();
+    if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+      this.clearPlayhead();
+      return;
+    }
+    const events = this.currentTimeline.events;
+    if (events.length === 0) {
+      this.clearPlayhead();
+      return;
+    }
+    const targetTime = this.completed
+      ? this.currentTimeline.totalDurationSec
+      : (events[this.currentStepIndex]?.startSec ?? 0);
+    this.renderPlayheadAtTime(targetTime, 'guided');
+  }
+
+  /**
+   * After hitting note `fromStepIdx`, smoothly glides the ultra-thin playhead at real song tempo
+   * toward `toStepIdx` and waits gently at its left edge — giving beginners an intuitive time feel!
+   */
+  private startGuidedPlayheadGlide(fromStepIdx: number, toStepIdx: number): void {
+    this.stopGuidedPlayheadGlide();
+    if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+      this.clearPlayhead();
+      return;
+    }
+    const events = this.currentTimeline.events;
+    const t0 = events[fromStepIdx]?.startSec;
+    const t1 = events[toStepIdx]?.startSec;
+    if (typeof t0 !== 'number' || typeof t1 !== 'number' || t1 <= t0 + 0.025) {
+      this.snapPlayheadToGuidedStep();
+      return;
+    }
+
+    const startWallMs = performance.now();
+    const speed = Math.max(0.25, this.prefs.tempoMultiplier);
+    const tick = (nowMs: number) => {
+      if (this.demoPlaying || this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+        this.guidedGlideRafId = null;
+        return;
+      }
+      const elapsedSongSec = ((nowMs - startWallMs) / 1000) * speed;
+      const t = t0 + elapsedSongSec;
+      if (t >= t1) {
+        this.renderPlayheadAtTime(t1, 'guided');
+        this.guidedGlideRafId = null;
+        return;
+      }
+      this.renderPlayheadAtTime(t, 'guided');
+      this.guidedGlideRafId = window.requestAnimationFrame(tick);
+    };
+    this.renderPlayheadAtTime(t0, 'guided');
+    this.guidedGlideRafId = window.requestAnimationFrame(tick);
+  }
+
+  private handleDemoTimeUpdate(songTimeAt1x: number | null): void {
+    if (songTimeAt1x === null) {
+      if (this.prefs.playMode === 'guided') {
+        this.snapPlayheadToGuidedStep();
+      } else {
+        this.clearPlayhead();
+      }
+      return;
+    }
+    this.stopGuidedPlayheadGlide();
+    this.renderPlayheadAtTime(songTimeAt1x, 'demo');
   }
 
   private findMeasureIndexForStep(stepIndex: number): number {
@@ -509,6 +645,7 @@ export class PianoLiteApp {
   private setSongBpmOverride(bpm: number): void {
     const clamped = Math.round(Math.max(40, Math.min(220, bpm)));
     this.prefs.bpmOverrides[this.currentSong.id] = clamped;
+    this.refreshCurrentTimeline();
     this.savePrefs();
     if (this.demoPlaying) {
       void this.startDemo();
@@ -517,6 +654,7 @@ export class PianoLiteApp {
 
   private clearSongBpmOverride(): void {
     delete this.prefs.bpmOverrides[this.currentSong.id];
+    this.refreshCurrentTimeline();
     this.savePrefs();
     if (this.demoPlaying) {
       void this.startDemo();
@@ -536,6 +674,7 @@ export class PianoLiteApp {
     this.activeSoundingMidis.clear();
     this.audio.setSustain(this.prefs.sustainEnabled);
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+    this.refreshCurrentTimeline();
     this.keyboardWindow = this.buildWindowForCurrentSong();
     this.currentStepIndex = 0;
     this.stepHitMidis.clear();
@@ -626,6 +765,7 @@ export class PianoLiteApp {
 
     this.masterSong = song;
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+    this.refreshCurrentTimeline();
     this.prefs.selectedSongId = song.id;
     this.manualShiftSteps = 0;
     this.currentStepIndex = 0;
@@ -643,6 +783,7 @@ export class PianoLiteApp {
     this.stopDemo();
     this.prefs.songVersion = version;
     this.currentSong = getSongVersionView(this.masterSong, version);
+    this.refreshCurrentTimeline();
     this.currentStepIndex = 0;
     this.stepHitMidis.clear();
     this.lastAccompaniedMeasureIdx = -1;
@@ -824,6 +965,7 @@ export class PianoLiteApp {
   // ---------- Rendering ----------
 
   private render(): void {
+    this.clearPlayhead();
     this.keyElements.clear();
     this.stepElements.clear();
     this.measureElements.clear();
@@ -1530,12 +1672,12 @@ export class PianoLiteApp {
               <div class="setting-row">
                 <div>
                   <div class="setting-label">乐谱样式</div>
-                  <div class="setting-desc">极简为经典简谱排布；时间格按实际拍长显示疏密与停顿</div>
+                  <div class="setting-desc">时间格按真实拍长显示并带极细时间标；极简为经典排布</div>
                 </div>
                 <div class="segmented">
-                  ${(['compact', 'timeline'] as ScoreStyle[])
+                  ${(['timeline', 'compact'] as ScoreStyle[])
                     .map((style) => {
-                      const text = style === 'compact' ? '极简' : '时间格';
+                      const text = style === 'timeline' ? '时间格' : '极简';
                       return `<button class="segmented-btn ${this.prefs.scoreStyle === style ? 'active' : ''}" data-score-style="${style}">${text}</button>`;
                     })
                     .join('')}

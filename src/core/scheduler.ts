@@ -10,12 +10,55 @@ export interface TimelineEvent {
   durationSec: number;
 }
 
+export interface MeasureTimeSpan {
+  measureIndex: number;
+  startSec: number;
+  endSec: number;
+  totalBeats: number;
+}
+
 export interface SongTimeline {
   events: TimelineEvent[];
   accompanimentEvents: AccompanimentEvent[];
+  measureSpans: MeasureTimeSpan[];
   totalDurationSec: number;
   beatsPerBar: number;
   beatSecAt1x: number;
+}
+
+/**
+ * Resolves a 1× song timestamp (seconds) into exact `{ measureIndex, progress }` (0..1)
+ * for smooth 60fps playhead rendering in proportional timeline mode.
+ */
+export function resolvePlayheadPosition(
+  spans: MeasureTimeSpan[],
+  songTimeSec: number,
+): { measureIndex: number; progress: number } | null {
+  if (spans.length === 0) return null;
+  if (songTimeSec <= spans[0].startSec) {
+    return { measureIndex: spans[0].measureIndex, progress: 0 };
+  }
+  const last = spans[spans.length - 1];
+  if (songTimeSec >= last.endSec) {
+    return { measureIndex: last.measureIndex, progress: 1 };
+  }
+
+  let lo = 0;
+  let hi = spans.length - 1;
+  let idx = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].startSec <= songTimeSec) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  const span = spans[idx];
+  const dur = Math.max(0.001, span.endSec - span.startSec);
+  const progress = Math.max(0, Math.min(1, (songTimeSec - span.startSec) / dur));
+  return { measureIndex: span.measureIndex, progress };
 }
 
 export function parseTimeSignatureBeats(timeSignature: string): number {
@@ -72,9 +115,69 @@ export function buildSongTimeline(song: Song, overrideBpm?: number): SongTimelin
       accompanimentEvents.sort((a, b) => a.startSec - b.startSec);
     }
 
+    const measureSpans: MeasureTimeSpan[] = [];
+    for (let i = 0; i < song.measures.length; i++) {
+      const m = song.measures[i];
+      const totalBeats = Math.max(1, m.totalBeats ?? beatsPerBar);
+      const timedNotes = m.notes.filter((n) => !n.isRest && typeof n.exactStartSec === 'number');
+      let startSec = 0;
+      let endSec = totalBeats * beatSec;
+
+      if (timedNotes.length > 0) {
+        const first = timedNotes[0];
+        const last = timedNotes[timedNotes.length - 1];
+        const firstStart = (first.exactStartSec ?? 0) * bpmScale;
+        const firstBeat = first.beatOffset ?? 0;
+        const lastStart = (last.exactStartSec ?? 0) * bpmScale;
+        const lastBeat = last.beatOffset ?? firstBeat;
+        let localBeatSec = beatSec;
+        if (lastBeat - firstBeat >= 0.45 && lastStart > firstStart + 0.02) {
+          const est = (lastStart - firstStart) / (lastBeat - firstBeat);
+          if (est >= 0.15 && est <= 2.5) {
+            localBeatSec = est;
+          }
+        }
+        startSec = Math.max(0, firstStart - firstBeat * localBeatSec);
+        endSec = Math.max(
+          startSec + totalBeats * localBeatSec,
+          lastStart + Math.max(0.08, (last.exactDurationSec ?? 0.25) * bpmScale),
+        );
+      } else if (measureSpans.length > 0) {
+        startSec = measureSpans[measureSpans.length - 1].endSec;
+        endSec = startSec + totalBeats * beatSec;
+      }
+
+      if (measureSpans.length > 0) {
+        const prev = measureSpans[measureSpans.length - 1];
+        if (startSec < prev.startSec + 0.05) {
+          startSec = prev.endSec;
+        } else {
+          prev.endSec = startSec;
+        }
+        if (endSec <= startSec + 0.05) {
+          endSec = startSec + totalBeats * beatSec;
+        }
+      }
+
+      measureSpans.push({
+        measureIndex: m.index,
+        startSec,
+        endSec,
+        totalBeats,
+      });
+    }
+
+    if (measureSpans.length > 0) {
+      const lastSpan = measureSpans[measureSpans.length - 1];
+      if (maxEnd > lastSpan.endSec) {
+        lastSpan.endSec = maxEnd;
+      }
+    }
+
     return {
       events,
       accompanimentEvents,
+      measureSpans,
       totalDurationSec: maxEnd,
       beatsPerBar,
       beatSecAt1x: beatSec,
@@ -82,6 +185,7 @@ export function buildSongTimeline(song: Song, overrideBpm?: number): SongTimelin
   }
 
   let cursorBeats = 0;
+  const measureSpans: MeasureTimeSpan[] = [];
   for (const measure of song.measures) {
     const measureStartBeats = cursorBeats;
     let measureBeats = 0;
@@ -99,6 +203,14 @@ export function buildSongTimeline(song: Song, overrideBpm?: number): SongTimelin
       cursorBeats += durBeats;
       measureBeats += durBeats;
     }
+
+    const totalBeats = Math.max(1, measure.totalBeats ?? (measureBeats || beatsPerBar));
+    measureSpans.push({
+      measureIndex: measure.index,
+      startSec: measureStartBeats * beatSec,
+      endSec: (measureStartBeats + totalBeats) * beatSec,
+      totalBeats,
+    });
 
     if (measure.chords && measure.chords.length > 0 && measureBeats > 0) {
       const barAcc = generateMeasureAccompaniment(
@@ -118,6 +230,7 @@ export function buildSongTimeline(song: Song, overrideBpm?: number): SongTimelin
   return {
     events,
     accompanimentEvents,
+    measureSpans,
     totalDurationSec: cursorBeats * beatSec,
     beatsPerBar,
     beatSecAt1x: beatSec,
@@ -140,6 +253,7 @@ export interface SchedulerAudioAdapter {
 
 export interface SchedulerCallbacks {
   onActiveEventChange: (event: TimelineEvent | null) => void;
+  onTimeUpdate?: (songTimeAt1x: number | null) => void;
   onCountInBeat?: (beat: number, total: number) => void;
   onComplete: () => void;
 }
@@ -230,6 +344,7 @@ export class HardwareScoreScheduler {
       this.running = false;
       this.audio.stopAll();
       this.callbacks.onActiveEventChange(null);
+      this.callbacks.onTimeUpdate?.(null);
     }
     this.timeline = null;
   }
@@ -302,6 +417,7 @@ export class HardwareScoreScheduler {
       }
     } else if (elapsedSongSec >= 0) {
       const songTimeAt1x = elapsedSongSec * this.speed;
+      this.callbacks.onTimeUpdate?.(songTimeAt1x);
       const active = this.findActiveEvent(songTimeAt1x);
       const activeStep = active ? active.stepIndex : -1;
       if (activeStep !== this.lastUiStepIdx) {

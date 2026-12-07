@@ -620,6 +620,44 @@ body {
   height: 54px;
 }
 
+/* Ultra-thin 60fps time playhead needle (Timeline mode only) */
+.score-playhead {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #007aff 0%, rgba(0, 122, 255, 0.72) 100%);
+  box-shadow: 0 0 6px rgba(0, 122, 255, 0.32);
+  transform: translateX(-0.75px);
+  pointer-events: none;
+  z-index: 6;
+  will-change: left;
+}
+
+.score-playhead::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #007aff;
+  transform: translateX(-50%);
+  box-shadow: 0 0 4px rgba(0, 122, 255, 0.45);
+}
+
+.score-playhead.is-demo {
+  background: linear-gradient(180deg, #32ade6 0%, rgba(50, 173, 230, 0.75) 100%);
+  box-shadow: 0 0 6px rgba(50, 173, 230, 0.36);
+}
+
+.score-playhead.is-demo::before {
+  background: #32ade6;
+  box-shadow: 0 0 4px rgba(50, 173, 230, 0.5);
+}
+
 .measure-bar-num {
   position: absolute;
   top: 2px;

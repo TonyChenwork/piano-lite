@@ -4,7 +4,8 @@ import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImpor
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
 import { PcKeyboardController, midiToPcKeyHint } from '../pcKeyboard';
 import { PointerPianoController } from '../pointerEngine';
-import { buildSongTimeline, TapTempoMeter } from '../scheduler';
+import { buildSongTimeline, resolvePlayheadPosition, TapTempoMeter } from '../scheduler';
+import { DEFAULT_PREFS } from '../storage';
 import {
   exportSongToJson,
   exportSongToText,
@@ -362,5 +363,19 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     // Chord voicing & interactive roll check
     expect(parseChordSymbol('G/B')?.bass).toBe(47);
     expect(buildInteractiveChordRoll('Am').length).toBe(4);
+
+    // Default score style is timeline, and playhead resolves smoothly across both text and MIDI songs
+    expect(DEFAULT_PREFS.scoreStyle).toBe('timeline');
+    const odeTl = buildSongTimeline(ode);
+    expect(odeTl.measureSpans.length).toBe(ode.measures.length);
+    const midPos = resolvePlayheadPosition(odeTl.measureSpans, odeTl.measureSpans[0].endSec / 2);
+    expect(midPos?.measureIndex).toBe(0);
+    expect(midPos?.progress).toBeCloseTo(0.5, 2);
+
+    const sunnyTl = buildSongTimeline(sunny);
+    expect(sunnyTl.measureSpans.length).toBe(sunny.measures.length);
+    const endPos = resolvePlayheadPosition(sunnyTl.measureSpans, sunnyTl.totalDurationSec + 1);
+    expect(endPos?.measureIndex).toBe(sunny.measures.length - 1);
+    expect(endPos?.progress).toBe(1);
   });
 });
