@@ -1,0 +1,443 @@
+/**
+ * Low-latency Web Audio API Piano Sampler Engine
+ * - Uses locally hosted Salamander Grand Piano samples (zero external CDN dependency)
+ * - Pitch-shifts nearest sample (minor-third spacing => max +/- 1.5 semitones shift)
+ * - Smooth exponential release envelope to eliminate click/pop artifacts
+ * - Procedural warm acoustic hall impulse reverb (zero extra asset downloads)
+ * - Graceful physical-harmonic synthesizer fallback if samples are still decoding
+ */
+
+interface SampleSpec {
+  midi: number;
+  file: string;
+}
+
+const SAMPLE_MAP: SampleSpec[] = [
+  { midi: 48, file: 'C3.mp3' },
+  { midi: 51, file: 'Ds3.mp3' },
+  { midi: 54, file: 'Fs3.mp3' },
+  { midi: 57, file: 'A3.mp3' },
+  { midi: 60, file: 'C4.mp3' },
+  { midi: 63, file: 'Ds4.mp3' },
+  { midi: 66, file: 'Fs4.mp3' },
+  { midi: 69, file: 'A4.mp3' },
+  { midi: 72, file: 'C5.mp3' },
+  { midi: 75, file: 'Ds5.mp3' },
+  { midi: 78, file: 'Fs5.mp3' },
+  { midi: 81, file: 'A5.mp3' },
+  { midi: 84, file: 'C6.mp3' },
+];
+
+interface ActiveVoice {
+  stop: (releaseSec?: number) => void;
+  startedAt: number;
+}
+
+export type AudioEngineState = 'idle' | 'loading' | 'ready' | 'fallback';
+
+export class PianoAudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private dryGain: GainNode | null = null;
+  private wetGain: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
+
+  private buffers = new Map<number, AudioBuffer>();
+  private activeVoices = new Map<number, ActiveVoice[]>();
+  private sustainPedal = false;
+  private sustainedMidis = new Set<number>();
+  private state: AudioEngineState = 'idle';
+  private loadingPromise: Promise<void> | null = null;
+  private onStateChange?: (state: AudioEngineState, loadedCount: number, total: number) => void;
+
+  constructor(
+    onStateChange?: (state: AudioEngineState, loadedCount: number, total: number) => void,
+  ) {
+    this.onStateChange = onStateChange;
+  }
+
+  getState(): AudioEngineState {
+    return this.state;
+  }
+
+  getCurrentTime(): number {
+    return this.ctx?.currentTime ?? 0;
+  }
+
+  setSustain(enabled: boolean): void {
+    this.sustainPedal = enabled;
+    if (!enabled) {
+      const toRelease = [...this.sustainedMidis];
+      this.sustainedMidis.clear();
+      for (const midi of toRelease) {
+        this.releaseVoicesForMidi(midi, 0.28);
+      }
+    }
+  }
+
+  setReverbLevel(amount: number): void {
+    if (!this.ctx || !this.wetGain || !this.dryGain) return;
+    const clamped = Math.max(0, Math.min(0.6, amount));
+    const now = this.ctx.currentTime;
+    this.wetGain.gain.setTargetAtTime(clamped, now, 0.04);
+    this.dryGain.gain.setTargetAtTime(1 - clamped * 0.25, now, 0.04);
+  }
+
+  /** Must be called on first user gesture (crucial for iPadOS / iOS Safari). */
+  async ensureUnlocked(): Promise<void> {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0.88;
+
+      const compressor = this.ctx.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.18;
+
+      this.dryGain = this.ctx.createGain();
+      this.dryGain.gain.value = 0.9;
+
+      this.wetGain = this.ctx.createGain();
+      this.wetGain.gain.value = 0.22;
+
+      this.convolver = this.ctx.createConvolver();
+      this.convolver.buffer = this.createWarmHallImpulse(this.ctx, 1.45, 2.6);
+
+      this.dryGain.connect(compressor);
+      this.convolver.connect(this.wetGain);
+      this.wetGain.connect(compressor);
+      compressor.connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
+    }
+
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+
+    if (!this.loadingPromise) {
+      this.loadingPromise = this.preloadSamples();
+    }
+  }
+
+  async preloadSamples(): Promise<void> {
+    if (!this.ctx) return;
+    this.state = 'loading';
+    this.onStateChange?.('loading', 0, SAMPLE_MAP.length);
+
+    let loaded = 0;
+    const baseUrl = import.meta.env.BASE_URL || './';
+
+    await Promise.all(
+      SAMPLE_MAP.map(async (spec) => {
+        try {
+          const url = `${baseUrl}samples/${spec.file}`;
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const arrayBuf = await res.arrayBuffer();
+          if (!this.ctx) return;
+          const audioBuf = await this.ctx.decodeAudioData(arrayBuf.slice(0));
+          this.buffers.set(spec.midi, audioBuf);
+          loaded += 1;
+          this.onStateChange?.('loading', loaded, SAMPLE_MAP.length);
+        } catch {
+          // Graceful degradation handled via fallback synth if any sample fails
+        }
+      }),
+    );
+
+    this.state = this.buffers.size >= 4 ? 'ready' : 'fallback';
+    this.onStateChange?.(this.state, loaded, SAMPLE_MAP.length);
+  }
+
+  noteOn(midi: number, velocity = 0.85): void {
+    // Synchronously trigger unlock if user tapped before preload
+    if (!this.ctx) {
+      void this.ensureUnlocked();
+    }
+    if (!this.ctx || !this.dryGain || !this.convolver) return;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+
+    this.sustainedMidis.delete(midi);
+
+    // Softly dampen any previous voice on the exact same key to avoid muddiness
+    const existing = this.activeVoices.get(midi);
+    if (existing && existing.length >= 2) {
+      const oldest = existing.shift();
+      oldest?.stop(0.08);
+    }
+
+    const nearest = this.findNearestSample(midi);
+    const voice = nearest
+      ? this.playSampledVoice(midi, nearest.midi, nearest.buffer, velocity)
+      : this.playFallbackSynthVoice(midi, velocity);
+
+    const list = this.activeVoices.get(midi) ?? [];
+    list.push(voice);
+    this.activeVoices.set(midi, list);
+  }
+
+  noteOff(midi: number): void {
+    if (this.sustainPedal) {
+      this.sustainedMidis.add(midi);
+      return;
+    }
+    this.releaseVoicesForMidi(midi, 0.34);
+  }
+
+  /**
+   * Sample-accurate scheduled playback on the hardware AudioContext clock.
+   * Used by HardwareScoreScheduler so demo playback never suffers setTimeout jitter.
+   */
+  scheduleNote(midi: number, startTime: number, durationSec: number, velocity = 0.78): void {
+    if (!this.ctx || !this.dryGain || !this.convolver) return;
+    const now = this.ctx.currentTime;
+    const when = Math.max(now + 0.002, startTime);
+    const releaseAt = when + Math.max(0.12, durationSec);
+    // Warm natural grand-piano decay tail (0.62s) prevents choppy/staccato feel during lyrical passages
+    const releaseSec = this.sustainPedal ? 0.95 : 0.62;
+
+    const nearest = this.findNearestSample(midi);
+    if (nearest) {
+      const source = this.ctx.createBufferSource();
+      source.buffer = nearest.buffer;
+      source.playbackRate.value = Math.pow(2, (midi - nearest.midi) / 12);
+
+      const gain = this.ctx.createGain();
+      const peak = Math.max(0.15, Math.min(1, velocity)) * 0.92;
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.linearRampToValueAtTime(peak, when + 0.004);
+      gain.gain.setValueAtTime(peak, releaseAt);
+      gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + releaseSec);
+
+      source.connect(gain);
+      gain.connect(this.dryGain);
+      gain.connect(this.convolver);
+
+      source.start(when);
+      source.stop(releaseAt + releaseSec + 0.04);
+
+      const voice: ActiveVoice = {
+        startedAt: when,
+        stop: (fade = 0.05) => {
+          const t = this.ctx?.currentTime ?? when;
+          try {
+            gain.gain.cancelScheduledValues(t);
+            gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t + fade);
+            source.stop(t + fade + 0.02);
+          } catch {
+            // Already stopped
+          }
+        },
+      };
+      const list = this.activeVoices.get(midi) ?? [];
+      list.push(voice);
+      this.activeVoices.set(midi, list);
+      source.onended = () => {
+        const cur = this.activeVoices.get(midi);
+        if (cur) {
+          const idx = cur.indexOf(voice);
+          if (idx >= 0) cur.splice(idx, 1);
+          if (cur.length === 0) this.activeVoices.delete(midi);
+        }
+      };
+      return;
+    }
+
+    // Fallback scheduled synth voice if samples haven't finished decoding yet
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, when);
+
+    const gain = this.ctx.createGain();
+    const peak = Math.max(0.12, Math.min(0.7, velocity * 0.44));
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.linearRampToValueAtTime(peak, when + 0.006);
+    gain.gain.setValueAtTime(peak * 0.6, releaseAt);
+    gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + 0.24);
+
+    osc.connect(gain);
+    gain.connect(this.dryGain);
+    gain.connect(this.convolver);
+    osc.start(when);
+    osc.stop(releaseAt + 0.28);
+  }
+
+  /** Soft, refined wooden metronome click scheduled on the hardware AudioContext clock. */
+  scheduleMetronomeClick(startTime: number, isDownbeat: boolean): void {
+    if (!this.ctx || !this.masterGain) return;
+    const when = Math.max(this.ctx.currentTime + 0.002, startTime);
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isDownbeat ? 980 : 690, when);
+    osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 520 : 390, when + 0.024);
+
+    const gain = this.ctx.createGain();
+    const peak = isDownbeat ? 0.22 : 0.12;
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.linearRampToValueAtTime(peak, when + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.028);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(when);
+    osc.stop(when + 0.035);
+  }
+
+  stopAll(): void {
+    this.sustainedMidis.clear();
+    for (const [midi] of this.activeVoices) {
+      this.releaseVoicesForMidi(midi, 0.08);
+    }
+  }
+
+  private releaseVoicesForMidi(midi: number, releaseSec: number): void {
+    const voices = this.activeVoices.get(midi);
+    if (!voices || voices.length === 0) return;
+    this.activeVoices.delete(midi);
+    for (const v of voices) {
+      v.stop(releaseSec);
+    }
+  }
+
+  private findNearestSample(targetMidi: number): { midi: number; buffer: AudioBuffer } | null {
+    if (this.buffers.size === 0) return null;
+    let bestMidi = -1;
+    let bestDist = Infinity;
+    for (const sampleMidi of this.buffers.keys()) {
+      const dist = Math.abs(targetMidi - sampleMidi);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestMidi = sampleMidi;
+      }
+    }
+    const buffer = this.buffers.get(bestMidi);
+    return buffer ? { midi: bestMidi, buffer } : null;
+  }
+
+  private playSampledVoice(
+    targetMidi: number,
+    sampleMidi: number,
+    buffer: AudioBuffer,
+    velocity: number,
+  ): ActiveVoice {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = Math.pow(2, (targetMidi - sampleMidi) / 12);
+
+    const gain = ctx.createGain();
+    const peak = Math.max(0.15, Math.min(1, velocity)) * 0.95;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.004);
+
+    source.connect(gain);
+    gain.connect(this.dryGain!);
+    gain.connect(this.convolver!);
+
+    source.start(now);
+
+    let stopped = false;
+    const stop = (releaseSec = 0.34) => {
+      if (stopped) return;
+      stopped = true;
+      const t = ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(t);
+        const current = Math.max(0.0001, gain.gain.value);
+        gain.gain.setValueAtTime(current, t);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec);
+        source.stop(t + releaseSec + 0.03);
+      } catch {
+        // Ignore already-stopped source
+      }
+    };
+
+    return { stop, startedAt: now };
+  }
+
+  private playFallbackSynthVoice(midi: number, velocity: number): ActiveVoice {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    osc1.type = 'triangle';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(freq, now);
+    osc2.frequency.setValueAtTime(freq * 2, now);
+
+    const osc2Gain = ctx.createGain();
+    osc2Gain.gain.setValueAtTime(0.22, now);
+    osc2Gain.gain.exponentialRampToValueAtTime(0.01, now + 0.45);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(4200, freq * 6), now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(400, freq * 1.8), now + 1.2);
+
+    const gain = ctx.createGain();
+    const peak = Math.max(0.15, Math.min(0.8, velocity * 0.48));
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(peak * 0.35, now + 0.55);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.2);
+
+    osc1.connect(filter);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.dryGain!);
+    gain.connect(this.convolver!);
+
+    osc1.start(now);
+    osc2.start(now);
+
+    let stopped = false;
+    const stop = (releaseSec = 0.28) => {
+      if (stopped) return;
+      stopped = true;
+      const t = ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec);
+        osc1.stop(t + releaseSec + 0.03);
+        osc2.stop(t + releaseSec + 0.03);
+      } catch {
+        // Ignore already-stopped oscillators
+      }
+    };
+
+    return { stop, startedAt: now };
+  }
+
+  private createWarmHallImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < length; i++) {
+        const env = Math.pow(1 - i / length, decay);
+        const white = (Math.random() * 2 - 1) * env;
+        // Gentle low-pass smoothing for warm wooden piano hall ambience
+        lp = lp * 0.72 + white * 0.28;
+        data[i] = lp;
+      }
+    }
+    return impulse;
+  }
+}

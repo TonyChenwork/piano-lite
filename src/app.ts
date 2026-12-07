@@ -1,0 +1,1927 @@
+import { PianoAudioEngine, type AudioEngineState } from './core/audioEngine';
+import { buildInteractiveChordRoll } from './core/chords';
+import { parseMidiArrayBuffer, type MidiImportResult } from './core/midiImporter';
+import {
+  computeKeyboardWindow,
+  midiToJianpu,
+  midiToName,
+  type KeyboardWindow,
+} from './core/notes';
+import { midiToPcKeyHint, PcKeyboardController } from './core/pcKeyboard';
+import { PointerPianoController } from './core/pointerEngine';
+import {
+  buildSongTimeline,
+  formatDurationMMSS,
+  HardwareScoreScheduler,
+  parseTimeSignatureBeats,
+  TapTempoMeter,
+  type TimelineEvent,
+} from './core/scheduler';
+import {
+  exportSongToText,
+  getSongVersionView,
+  parseScoreText,
+  type ScoreNote,
+  type Song,
+  type SongCategory,
+  type SongVersion,
+} from './core/scoreParser';
+import { BUILTIN_SONGS, IMPORT_SAMPLE_TEXT } from './core/songs';
+import {
+  DEFAULT_PREFS,
+  loadCustomSongs,
+  loadPreferences,
+  saveCustomSongs,
+  savePreferences,
+  type LabelMode,
+  type PlayMode,
+  type ScoreStyle,
+  type UserPreferences,
+} from './core/storage';
+import { ICONS } from './ui/icons';
+import { renderJianpuHTML } from './ui/jianpuRender';
+
+type ActiveModal = null | 'songs' | 'import' | 'settings' | 'help';
+
+export class PianoLiteApp {
+  private root: HTMLElement;
+  private prefs: UserPreferences;
+  private customSongs: Song[];
+  /** Full master song (before highlight/full slicing) */
+  private masterSong: Song;
+  /** Active playable view (derived via getSongVersionView) */
+  private currentSong: Song;
+  private keyboardWindow: KeyboardWindow;
+  private manualShiftSteps = 0;
+
+  private audio: PianoAudioEngine;
+  private audioState: AudioEngineState = 'idle';
+  private pointerCtrl: PointerPianoController;
+  private pcKeyCtrl: PcKeyboardController;
+
+  // Guided mode state
+  private currentStepIndex = 0;
+  private stepHitMidis = new Set<number>();
+  private completed = false;
+  private lastAccompaniedMeasureIdx = -1;
+
+  // Demo playback state (Hardware AudioContext Lookahead Scheduler)
+  private scheduler: HardwareScoreScheduler;
+  private demoPlaying = false;
+  private demoActiveNoteEl: HTMLElement | null = null;
+  private demoActiveMidis = new Set<number>();
+
+  // Tap Tempo calibration
+  private tapMeter = new TapTempoMeter();
+
+  // Modal & UI state
+  private activeModal: ActiveModal = null;
+  private importTab: 'midi' | 'text' = 'midi';
+  private libraryCategory: '全部' | SongCategory = '全部';
+  private portraitDismissed = false;
+  private toastTimer: number | null = null;
+  private toastText: string | null = null;
+  private importDraft = '';
+  private pendingMidiBuffer: ArrayBuffer | null = null;
+  private pendingMidiFileName = '';
+  private pendingMidiKeepKey = false;
+  private pendingMidiResult: MidiImportResult | null = null;
+
+  // Fast DOM element lookup maps (no full re-renders during live playing!)
+  private keyElements = new Map<number, HTMLElement>();
+  private stepElements = new Map<number, HTMLElement>();
+  private measureElements = new Map<number, HTMLElement>();
+  private pianoSurfaceEl: HTMLElement | null = null;
+  private audioDotEl: HTMLElement | null = null;
+  private progressTextEl: HTMLElement | null = null;
+  private progressFillEl: HTMLElement | null = null;
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    this.prefs = loadPreferences();
+    this.customSongs = loadCustomSongs();
+    this.masterSong = this.findSongById(this.prefs.selectedSongId) ?? BUILTIN_SONGS[0];
+    this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+    this.keyboardWindow = this.buildWindowForCurrentSong();
+
+    this.audio = new PianoAudioEngine((state) => {
+      this.audioState = state;
+      this.updateAudioDot();
+    });
+    this.audio.setSustain(this.prefs.sustainEnabled);
+
+    this.scheduler = new HardwareScoreScheduler(this.audio, {
+      onActiveEventChange: (ev) => this.handleDemoEventVisual(ev),
+      onCountInBeat: (beat, total) => this.showToast(`预备拍 ${beat} / ${total}`),
+      onComplete: () => {
+        this.demoPlaying = false;
+        this.clearDemoVisuals();
+        this.updateDemoButtonUI();
+      },
+    });
+
+    const callbacks = {
+      onNoteOn: (midi: number, velocity?: number) => this.handleNoteOn(midi, velocity),
+      onNoteOff: (midi: number) => this.handleNoteOff(midi),
+    };
+    this.pointerCtrl = new PointerPianoController(callbacks);
+    this.pcKeyCtrl = new PcKeyboardController(callbacks);
+
+    this.bindGlobalEvents();
+    this.render();
+  }
+
+  private getAllSongs(): Song[] {
+    return [...BUILTIN_SONGS, ...this.customSongs];
+  }
+
+  private findSongById(id: string): Song | undefined {
+    return this.getAllSongs().find((s) => s.id === id);
+  }
+
+  private buildWindowForCurrentSong(): KeyboardWindow {
+    return computeKeyboardWindow(
+      this.currentSong.minMidi,
+      this.currentSong.maxMidi,
+      15,
+      this.manualShiftSteps,
+    );
+  }
+
+  private savePrefs(): void {
+    savePreferences(this.prefs);
+  }
+
+  private showToast(message: string): void {
+    this.toastText = message;
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this.renderToastOnly();
+    this.toastTimer = window.setTimeout(() => {
+      this.toastText = null;
+      this.toastTimer = null;
+      this.renderToastOnly();
+    }, 2400);
+  }
+
+  private renderToastOnly(): void {
+    const existing = this.root.querySelector('.toast');
+    if (existing) existing.remove();
+    if (this.toastText) {
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = this.toastText;
+      this.root.appendChild(el);
+    }
+  }
+
+  private updateAudioDot(): void {
+    if (!this.audioDotEl) return;
+    this.audioDotEl.className = `audio-dot ${this.audioState}`;
+    this.audioDotEl.title =
+      this.audioState === 'ready'
+        ? '本地三角钢琴采样已就绪'
+        : this.audioState === 'loading'
+          ? '正在载入本地钢琴采样…'
+          : '点击任意琴键启用钢琴音色';
+  }
+
+  // ---------- Audio + Interaction Handling ----------
+
+  private handleNoteOn(midi: number, velocity = 0.85): void {
+    void this.audio.ensureUnlocked();
+    if (this.demoPlaying) {
+      this.stopDemo();
+    }
+
+    this.audio.noteOn(midi, velocity);
+    const keyEl = this.keyElements.get(midi);
+    keyEl?.classList.add('active');
+
+    if (this.prefs.playMode === 'guided' && !this.completed) {
+      this.checkGuidedStep(midi);
+    }
+  }
+
+  private handleNoteOff(midi: number): void {
+    this.audio.noteOff(midi);
+    const keyEl = this.keyElements.get(midi);
+    keyEl?.classList.remove('active');
+  }
+
+  private checkGuidedStep(midi: number): void {
+    const step = this.currentSong.playableSteps[this.currentStepIndex];
+    if (!step) return;
+    if (!step.midis.includes(midi)) return;
+
+    this.stepHitMidis.add(midi);
+    const allRequiredHit = step.midis.every((m) => this.stepHitMidis.has(m));
+    if (!allRequiredHit) return;
+
+    // Trigger warm left-hand piano accompaniment in Guided mode!
+    if (this.prefs.accompanimentEnabled) {
+      if (this.currentSong.midiAccompaniment && this.currentSong.midiAccompaniment.length > 0) {
+        this.triggerMidiAccompanimentForStep(this.currentStepIndex);
+      } else {
+        const mIdx = this.findMeasureIndexForStep(this.currentStepIndex);
+        if (mIdx >= 0 && mIdx !== this.lastAccompaniedMeasureIdx) {
+          this.lastAccompaniedMeasureIdx = mIdx;
+          const measure = this.currentSong.measures[mIdx];
+          const chordSymbol = measure?.chords?.[0];
+          if (chordSymbol) {
+            this.triggerInteractiveLeftHandChord(chordSymbol);
+          }
+        }
+      }
+    }
+
+    this.stepHitMidis.clear();
+    const prevIdx = this.currentStepIndex;
+    this.currentStepIndex += 1;
+
+    if (this.currentStepIndex >= this.currentSong.playableSteps.length) {
+      this.completed = true;
+      this.updateGuidedVisuals(prevIdx);
+      this.renderCompletionBanner();
+    } else {
+      this.updateGuidedVisuals(prevIdx);
+    }
+  }
+
+  private triggerInteractiveLeftHandChord(chordSymbol: string): void {
+    const roll = buildInteractiveChordRoll(chordSymbol);
+    if (roll.length === 0) return;
+    const now = this.audio.getCurrentTime();
+    if (now <= 0) return;
+    for (const item of roll) {
+      this.audio.scheduleNote(item.midi, now + item.delaySec, item.durationSec, item.velocity);
+    }
+  }
+
+  /**
+   * For dual-track MIDI songs (including 4:18 immersive transcriptions & 虫虫钢琴 .mid imports),
+   * pressing each guided melody key automatically plays the authentic original left-hand piano
+   * accompaniment notes that belong to this step's time slice!
+   */
+  private triggerMidiAccompanimentForStep(stepIndex: number): void {
+    const acc = this.currentSong.midiAccompaniment;
+    if (!acc || acc.length === 0) return;
+    const step = this.currentSong.playableSteps[stepIndex];
+    if (!step || typeof step.exactStartSec !== 'number') return;
+
+    const now = this.audio.getCurrentTime();
+    if (now <= 0) return;
+
+    const nextStep = this.currentSong.playableSteps[stepIndex + 1];
+    const windowStart = step.exactStartSec - 0.045;
+    const rawEnd =
+      nextStep && typeof nextStep.exactStartSec === 'number'
+        ? nextStep.exactStartSec - 0.045
+        : step.exactStartSec + 1.8;
+    const windowEnd = Math.min(rawEnd, step.exactStartSec + 2.2);
+    const speed = this.prefs.tempoMultiplier;
+
+    for (const ev of acc) {
+      if (ev.startSec < windowStart) continue;
+      if (ev.startSec >= windowEnd) break;
+      const relDelay = Math.max(0, (ev.startSec - step.exactStartSec) / speed);
+      const dur = Math.max(0.1, ev.durationSec / speed);
+      for (const m of ev.midis) {
+        this.audio.scheduleNote(m, now + relDelay, dur, ev.velocity);
+      }
+    }
+  }
+
+  private jumpToStep(stepIndex: number): void {
+    if (this.prefs.playMode !== 'guided') return;
+    this.stopDemo();
+    const prevIdx = this.currentStepIndex;
+    this.currentStepIndex = Math.max(0, Math.min(this.currentSong.playableSteps.length - 1, stepIndex));
+    this.stepHitMidis.clear();
+    this.lastAccompaniedMeasureIdx = -1;
+    const wasCompleted = this.completed;
+    this.completed = false;
+    if (wasCompleted) {
+      this.root.querySelector('.complete-banner')?.remove();
+    }
+    this.updateGuidedVisuals(prevIdx, true);
+  }
+
+  private restartSong(): void {
+    this.stopDemo();
+    this.currentStepIndex = 0;
+    this.stepHitMidis.clear();
+    this.lastAccompaniedMeasureIdx = -1;
+    this.completed = false;
+    this.root.querySelector('.complete-banner')?.remove();
+    this.updateGuidedVisuals(-1, true);
+  }
+
+  private updateGuidedVisuals(prevStepIdx: number, fullRefresh = false): void {
+    if (this.prefs.playMode !== 'guided') return;
+
+    const total = this.currentSong.playableSteps.length;
+
+    if (fullRefresh) {
+      for (const [idx, el] of this.stepElements) {
+        el.classList.toggle('is-done', idx < this.currentStepIndex);
+        el.classList.toggle('is-current', !this.completed && idx === this.currentStepIndex);
+      }
+    } else {
+      const prevEl = this.stepElements.get(prevStepIdx);
+      if (prevEl) {
+        prevEl.classList.remove('is-current');
+        prevEl.classList.add('is-done');
+      }
+      const nextEl = this.stepElements.get(this.currentStepIndex);
+      if (nextEl && !this.completed) {
+        nextEl.classList.remove('is-done');
+        nextEl.classList.add('is-current');
+      }
+    }
+
+    // Highlight active measure and smoothly keep active note centered in view
+    const activeMeasureIdx = this.completed
+      ? -1
+      : this.findMeasureIndexForStep(this.currentStepIndex);
+    for (const [mIdx, mEl] of this.measureElements) {
+      const isCur = mIdx === activeMeasureIdx;
+      mEl.classList.toggle('current-measure', isCur);
+    }
+
+    const activeTokenEl = !this.completed
+      ? this.stepElements.get(this.currentStepIndex) ?? null
+      : null;
+    if (activeTokenEl) {
+      this.scrollTokenIntoScoreView(activeTokenEl);
+    }
+
+    // Update guided piano key lights
+    for (const el of this.keyElements.values()) {
+      el.classList.remove('guided');
+    }
+    if (!this.completed) {
+      const curStep = this.currentSong.playableSteps[this.currentStepIndex];
+      if (curStep) {
+        for (const m of curStep.midis) {
+          this.keyElements.get(m)?.classList.add('guided');
+        }
+      }
+    }
+
+    // Update progress counter and hairline bar
+    const shownDone = this.completed ? total : this.currentStepIndex;
+    if (this.progressTextEl) {
+      this.progressTextEl.textContent = `${shownDone} / ${total}`;
+    }
+    if (this.progressFillEl) {
+      const pct = total > 0 ? (shownDone / total) * 100 : 0;
+      this.progressFillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+  }
+
+  private findMeasureIndexForStep(stepIndex: number): number {
+    for (const measure of this.currentSong.measures) {
+      if (measure.notes.some((n) => n.stepIndex === stepIndex)) {
+        return measure.index;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Reliably centers the active note inside `.score-scroll` across both:
+   * - Single-row horizontal ribbon mode (iPhone / compact landscape phones)
+   * - Multi-row grid mode (iPad / desktop)
+   * Avoids Safari's unreliable `scrollIntoView` inside short flex containers.
+   */
+  private scrollTokenIntoScoreView(targetEl: HTMLElement): void {
+    const container = this.root.querySelector<HTMLElement>('.score-scroll');
+    if (!container) return;
+
+    const cRect = container.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const isHorizontalRibbon =
+      container.scrollWidth > container.clientWidth + 8 &&
+      container.scrollHeight <= container.clientHeight + 10;
+
+    if (isHorizontalRibbon) {
+      const tokenCenterX = tRect.left - cRect.left + container.scrollLeft + tRect.width / 2;
+      // Place active note at ~34% from left so the player can read upcoming notes ahead
+      const targetLeft = Math.max(0, tokenCenterX - container.clientWidth * 0.34);
+      container.scrollTo({ left: targetLeft, behavior: 'smooth' });
+    } else {
+      const measureEl = targetEl.closest<HTMLElement>('.measure-box') ?? targetEl;
+      const mRect = measureEl.getBoundingClientRect();
+      const topOffset = mRect.top - cRect.top + container.scrollTop;
+      const targetTop = Math.max(0, topOffset - container.clientHeight * 0.3);
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    }
+  }
+
+  private renderCompletionBanner(): void {
+    const scoreCard = this.root.querySelector('.score-card');
+    if (!scoreCard) return;
+    scoreCard.querySelector('.complete-banner')?.remove();
+
+    const banner = document.createElement('div');
+    banner.className = 'complete-banner';
+    banner.innerHTML = `
+      <div class="complete-banner-left">
+        <span class="complete-check">${ICONS.check}</span>
+        <div>
+          <div class="complete-title">完成《${this.escapeHtml(this.currentSong.title)}》</div>
+          <div class="complete-sub">可以再巩固一遍，或切换到自由模式不看亮灯自己弹</div>
+        </div>
+      </div>
+      <div class="complete-actions">
+        <button class="btn-secondary" data-action="complete-replay">再弹一遍</button>
+        <button class="btn-primary" data-action="complete-free">自由模式</button>
+      </div>
+    `;
+    scoreCard.appendChild(banner);
+  }
+
+  private getEffectiveBpm(song: Song = this.currentSong): number {
+    return this.prefs.bpmOverrides[song.id] ?? song.bpm;
+  }
+
+  private setSongBpmOverride(bpm: number): void {
+    const clamped = Math.round(Math.max(40, Math.min(220, bpm)));
+    this.prefs.bpmOverrides[this.currentSong.id] = clamped;
+    this.savePrefs();
+    if (this.demoPlaying) {
+      void this.startDemo();
+    }
+  }
+
+  private clearSongBpmOverride(): void {
+    delete this.prefs.bpmOverrides[this.currentSong.id];
+    this.savePrefs();
+    if (this.demoPlaying) {
+      void this.startDemo();
+    }
+  }
+
+  private resetAllSettings(): void {
+    this.stopDemo();
+    const keepSongId = this.masterSong.id;
+    this.prefs = {
+      ...DEFAULT_PREFS,
+      selectedSongId: keepSongId,
+      bpmOverrides: {},
+    };
+    this.manualShiftSteps = 0;
+    this.audio.setSustain(this.prefs.sustainEnabled);
+    this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+    this.keyboardWindow = this.buildWindowForCurrentSong();
+    this.currentStepIndex = 0;
+    this.stepHitMidis.clear();
+    this.lastAccompaniedMeasureIdx = -1;
+    this.completed = false;
+    this.savePrefs();
+    this.render();
+    this.showToast('已恢复默认设置');
+  }
+
+  // ---------- Demo Playback (Web Audio Hardware Clock Lookahead) ----------
+
+  private toggleDemo(): void {
+    if (this.demoPlaying) {
+      this.stopDemo();
+    } else {
+      void this.startDemo();
+    }
+  }
+
+  private async startDemo(): Promise<void> {
+    await this.audio.ensureUnlocked();
+    this.stopDemo();
+    this.demoPlaying = true;
+    this.updateDemoButtonUI();
+
+    this.scheduler.start(this.currentSong, {
+      speed: this.prefs.tempoMultiplier,
+      overrideBpm: this.getEffectiveBpm(),
+      metronome: this.prefs.metronomeEnabled,
+      accompaniment: this.prefs.accompanimentEnabled,
+    });
+  }
+
+  private stopDemo(): void {
+    this.scheduler.stop();
+    this.clearDemoVisuals();
+    if (this.demoPlaying) {
+      this.demoPlaying = false;
+      this.updateDemoButtonUI();
+    }
+  }
+
+  private handleDemoEventVisual(ev: TimelineEvent | null): void {
+    this.clearDemoVisuals();
+    if (!ev) return;
+
+    const el = this.stepElements.get(ev.stepIndex);
+    if (el) {
+      el.classList.add('is-demo');
+      this.demoActiveNoteEl = el;
+      this.scrollTokenIntoScoreView(el);
+    }
+
+    for (const midi of ev.midis) {
+      this.keyElements.get(midi)?.classList.add('demo-active');
+      this.demoActiveMidis.add(midi);
+    }
+  }
+
+  private clearDemoVisuals(): void {
+    if (this.demoActiveNoteEl) {
+      this.demoActiveNoteEl.classList.remove('is-demo');
+      this.demoActiveNoteEl = null;
+    }
+    for (const midi of this.demoActiveMidis) {
+      this.keyElements.get(midi)?.classList.remove('demo-active');
+    }
+    this.demoActiveMidis.clear();
+  }
+
+  private updateDemoButtonUI(): void {
+    const btn = this.root.querySelector<HTMLButtonElement>('[data-action="toggle-demo"]');
+    if (!btn) return;
+    btn.classList.toggle('active', this.demoPlaying);
+    btn.innerHTML = `${this.demoPlaying ? ICONS.stop : ICONS.play}<span>${this.demoPlaying ? '停止' : '示范'}</span>`;
+  }
+
+  // ---------- Song & Mode Actions ----------
+
+  private selectSong(songId: string): void {
+    const song = this.findSongById(songId);
+    if (!song) return;
+    this.stopDemo();
+    this.pointerCtrl.releaseAll();
+    this.pcKeyCtrl.releaseAll();
+
+    this.masterSong = song;
+    this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+    this.prefs.selectedSongId = song.id;
+    this.manualShiftSteps = 0;
+    this.currentStepIndex = 0;
+    this.stepHitMidis.clear();
+    this.lastAccompaniedMeasureIdx = -1;
+    this.completed = false;
+    this.keyboardWindow = this.buildWindowForCurrentSong();
+    this.activeModal = null;
+    this.savePrefs();
+    this.render();
+  }
+
+  private setSongVersion(version: SongVersion): void {
+    if (this.prefs.songVersion === version) return;
+    this.stopDemo();
+    this.prefs.songVersion = version;
+    this.currentSong = getSongVersionView(this.masterSong, version);
+    this.currentStepIndex = 0;
+    this.stepHitMidis.clear();
+    this.lastAccompaniedMeasureIdx = -1;
+    this.completed = false;
+    this.manualShiftSteps = 0;
+    this.keyboardWindow = this.buildWindowForCurrentSong();
+    this.savePrefs();
+    this.render();
+  }
+
+  private setPlayMode(mode: PlayMode): void {
+    if (this.prefs.playMode === mode) return;
+    this.stopDemo();
+    this.prefs.playMode = mode;
+    this.completed = false;
+    this.stepHitMidis.clear();
+    this.savePrefs();
+    this.render();
+  }
+
+  private cycleTempo(): void {
+    const steps = [0.5, 0.75, 1, 1.25];
+    const idx = steps.indexOf(this.prefs.tempoMultiplier);
+    this.prefs.tempoMultiplier = steps[(idx + 1) % steps.length];
+    this.savePrefs();
+    const chip = this.root.querySelector<HTMLButtonElement>('[data-action="cycle-tempo"]');
+    if (chip) {
+      chip.textContent = `${this.prefs.tempoMultiplier}×`;
+    }
+    if (this.demoPlaying) {
+      void this.startDemo();
+    }
+  }
+
+  private deleteCustomSong(songId: string): void {
+    this.customSongs = this.customSongs.filter((s) => s.id !== songId);
+    saveCustomSongs(this.customSongs);
+    if (this.masterSong.id === songId) {
+      this.masterSong = BUILTIN_SONGS[0];
+      this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
+      this.prefs.selectedSongId = this.masterSong.id;
+      this.manualShiftSteps = 0;
+      this.currentStepIndex = 0;
+      this.lastAccompaniedMeasureIdx = -1;
+      this.keyboardWindow = this.buildWindowForCurrentSong();
+      this.savePrefs();
+    }
+    this.render();
+    this.showToast('已删除乐谱');
+  }
+
+  private downloadSongFile(song: Song): void {
+    const content = exportSongToText(song);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${song.title}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // ---------- Global Keyboard & Multi-Touch Bindings ----------
+
+  private bindGlobalEvents(): void {
+    // PC Keyboard bindings (disabled while typing inside modal inputs)
+    window.addEventListener('keydown', (e) => {
+      if (this.activeModal !== null) {
+        if (e.key === 'Escape') {
+          this.activeModal = null;
+          this.render();
+        }
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        this.toggleDemo();
+        return;
+      }
+
+      const midi = this.pcKeyCtrl.handleKeyDown(e);
+      if (midi !== null) {
+        e.preventDefault();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.pcKeyCtrl.handleKeyUp(e);
+    });
+
+    // Global safety net: window blur or tab switch releases every pressed finger/key
+    window.addEventListener('blur', () => {
+      this.pointerCtrl.releaseAll();
+      this.pcKeyCtrl.releaseAll();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.pointerCtrl.releaseAll();
+        this.pcKeyCtrl.releaseAll();
+        this.stopDemo();
+      }
+    });
+
+    // Global pointer tracking for smooth glissando & zero stuck keys
+    window.addEventListener('pointermove', (e) => {
+      if (this.pointerCtrl.getActivePointerCount() === 0) return;
+      const midi = this.findMidiAtClientPoint(e.clientX, e.clientY);
+      this.pointerCtrl.pointerMove(e.pointerId, midi);
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      this.pointerCtrl.pointerUp(e.pointerId);
+    });
+
+    window.addEventListener('pointercancel', (e) => {
+      this.pointerCtrl.pointerCancel(e.pointerId);
+    });
+
+    window.addEventListener('resize', () => {
+      if (this.prefs.playMode === 'guided' && !this.completed) {
+        const activeToken = this.stepElements.get(this.currentStepIndex);
+        if (activeToken) {
+          this.scrollTokenIntoScoreView(activeToken);
+        }
+      }
+    });
+  }
+
+  private findMidiAtClientPoint(x: number, y: number): number | null {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    const keyEl = el?.closest<HTMLElement>('.piano-key');
+    if (!keyEl) return null;
+    if (keyEl.classList.contains('locked')) return null;
+    const midiStr = keyEl.dataset.midi;
+    return midiStr ? Number(midiStr) : null;
+  }
+
+  private bindPianoSurfaceEvents(): void {
+    const surface = this.pianoSurfaceEl;
+    if (!surface) return;
+
+    surface.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      void this.audio.ensureUnlocked();
+      const midi = this.findMidiAtClientPoint(e.clientX, e.clientY);
+      if (midi !== null) {
+        this.pointerCtrl.pointerDown(e.pointerId, midi);
+      }
+    });
+
+    // Prevent iOS Safari long-press context menu on keys
+    surface.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  // ---------- Rendering ----------
+
+  private render(): void {
+    this.keyElements.clear();
+    this.stepElements.clear();
+    this.measureElements.clear();
+
+    const showHintsClass = this.prefs.showPcHints ? '' : 'hide-pc-hints';
+    const totalSteps = this.currentSong.playableSteps.length;
+    const doneSteps = this.completed ? totalSteps : this.currentStepIndex;
+    const progressPct = totalSteps > 0 ? (doneSteps / totalSteps) * 100 : 0;
+
+    this.root.className = showHintsClass;
+    this.root.innerHTML = `
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="song-trigger" data-action="open-songs" title="切换曲目">
+            <span class="audio-dot ${this.audioState}" data-role="audio-dot"></span>
+            <span class="song-trigger-title">${this.escapeHtml(this.currentSong.title)}</span>
+            <span class="song-badge">${this.escapeHtml(this.currentSong.difficulty)}</span>
+            ${ICONS.chevronDown}
+          </button>
+        </div>
+
+        <div class="topbar-center">
+          <div class="segmented" role="tablist" aria-label="弹奏模式">
+            <button
+              class="segmented-btn ${this.prefs.playMode === 'guided' ? 'active' : ''}"
+              data-action="mode-guided"
+              role="tab"
+              aria-selected="${this.prefs.playMode === 'guided'}"
+            >跟弹</button>
+            <button
+              class="segmented-btn ${this.prefs.playMode === 'free' ? 'active' : ''}"
+              data-action="mode-free"
+              role="tab"
+              aria-selected="${this.prefs.playMode === 'free'}"
+            >自由</button>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="pill-btn demo-btn ${this.demoPlaying ? 'active' : ''}" data-action="toggle-demo" title="示范播放 (空格)">
+            ${this.demoPlaying ? ICONS.stop : ICONS.play}
+            <span>${this.demoPlaying ? '停止' : '示范'}</span>
+          </button>
+          ${
+            this.prefs.playMode === 'guided'
+              ? `<button class="icon-btn" data-action="restart" title="重头开始">${ICONS.restart}</button>`
+              : ''
+          }
+          <button class="pill-btn" data-action="open-import" title="导入简谱或文件">
+            ${ICONS.plus}
+            <span class="hide-sm">导入</span>
+          </button>
+          <button class="icon-btn" data-action="open-settings" title="琴键与音效设置" aria-label="设置">
+            ${ICONS.sliders}
+          </button>
+          <button class="icon-btn" data-action="open-help" title="使用说明" aria-label="使用说明">
+            ${ICONS.questionCircle}
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="score-card" aria-label="简谱区">
+          <div class="score-header">
+            <div class="score-tip">
+              ${this.escapeHtml(
+                this.currentSong.tip ??
+                  this.currentSong.subtitle ??
+                  '点击任意音符可从该处开始跟弹',
+              )}
+            </div>
+            <div class="score-meta-right">
+              ${
+                this.masterSong.hasHighlightVersion
+                  ? `<div class="version-segmented" role="group" aria-label="曲谱版本">
+                       <button class="version-btn ${this.prefs.songVersion === 'highlight' ? 'active' : ''}" data-song-version="highlight">精简</button>
+                       <button class="version-btn ${this.prefs.songVersion === 'full' ? 'active' : ''}" data-song-version="full">完整</button>
+                     </div>`
+                  : ''
+              }
+              <button class="tempo-chip" data-action="cycle-tempo" title="切换示范倍速 (0.5× / 0.75× / 1× / 1.25×)">${this.prefs.tempoMultiplier}×</button>
+              ${
+                this.prefs.playMode === 'guided'
+                  ? `<span class="progress-text" data-role="progress-text">${doneSteps} / ${totalSteps}</span>`
+                  : `<span class="progress-text">${this.currentSong.measures.length} 小节 · ${this.getEffectiveBpm()} BPM</span>`
+              }
+            </div>
+          </div>
+          ${
+            this.prefs.playMode === 'guided'
+              ? `<div class="progress-track"><div class="progress-fill" data-role="progress-fill" style="width:${progressPct.toFixed(1)}%"></div></div>`
+              : ''
+          }
+          <div class="score-scroll">
+            <div class="measures-grid style-${this.prefs.scoreStyle}" data-role="measures-grid">
+              ${this.renderMeasuresHTML()}
+            </div>
+          </div>
+        </section>
+
+        <section class="piano-tray" aria-label="钢琴键盘">
+          <div class="piano-surface" data-role="piano-surface">
+            ${this.renderPianoKeysHTML()}
+          </div>
+        </section>
+      </main>
+
+      <div class="portrait-overlay ${this.portraitDismissed ? 'dismissed' : ''}">
+        <div class="portrait-card">
+          <div style="color: var(--accent)">${ICONS.rotatePhone}</div>
+          <h3>横屏弹奏，手感更佳</h3>
+          <p>将手机横过来，整屏可完整容纳 15 个白键，手指按压更宽敞、无需左右滑动。</p>
+          <button class="btn-secondary" data-action="dismiss-portrait">竖屏继续</button>
+        </div>
+      </div>
+
+      ${this.renderModalHTML()}
+    `;
+
+    this.cacheDomRefs();
+    this.bindPianoSurfaceEvents();
+    this.bindUiClicks();
+    this.updateAudioDot();
+
+    if (this.prefs.playMode === 'guided') {
+      this.updateGuidedVisuals(-1, true);
+      if (this.completed) {
+        this.renderCompletionBanner();
+      }
+    }
+    if (this.toastText) {
+      this.renderToastOnly();
+    }
+  }
+
+  private renderMeasuresHTML(): string {
+    if (this.prefs.scoreStyle === 'compact') {
+      return this.currentSong.measures
+        .map((measure) => {
+          const chordBadge =
+            measure.chords && measure.chords.length > 0 && this.prefs.accompanimentEnabled
+              ? `<span class="measure-chord-pill" title="左手自动和弦伴奏">${this.escapeHtml(measure.chords[0])}</span>`
+              : '';
+          const notesHtml = measure.notes.map((n) => this.renderCompactNoteHTML(n)).join('');
+          return `<div class="measure-box" data-measure="${measure.index}">${chordBadge}${notesHtml}</div>`;
+        })
+        .join('');
+    }
+
+    const defaultBeats = parseTimeSignatureBeats(this.currentSong.timeSignature);
+    const hasLyrics = Boolean(this.currentSong.hasLyrics);
+
+    return this.currentSong.measures
+      .map((measure) => {
+        const totalBeats = Math.max(1, measure.totalBeats ?? defaultBeats);
+        const chordBadge =
+          measure.chords && measure.chords.length > 0 && this.prefs.accompanimentEnabled
+            ? `<span class="measure-chord-pill" title="左手自动和弦伴奏">${this.escapeHtml(measure.chords[0])}</span>`
+            : '';
+
+        const playable = measure.notes.filter((n) => !n.isRest);
+        let fallbackCursor = 0;
+        const placed: { note: ScoreNote; startBeat: number; spanBeat: number }[] = [];
+        for (const n of measure.notes) {
+          const startBeat = typeof n.beatOffset === 'number' ? n.beatOffset : fallbackCursor;
+          const spanBeat = typeof n.visualBeats === 'number' ? n.visualBeats : Math.max(0.22, n.duration);
+          if (!n.isRest) {
+            placed.push({ note: n, startBeat, spanBeat });
+          }
+          fallbackCursor += n.duration;
+        }
+
+        const notesHtml = placed
+          .map((item, idx) => {
+            const leftPct = Math.max(0, Math.min(96, (item.startBeat / totalBeats) * 100));
+            const nextLeftPct =
+              idx + 1 < placed.length
+                ? Math.max(leftPct + 2.5, (placed[idx + 1].startBeat / totalBeats) * 100)
+                : 100;
+            const rawWidthPct = (item.spanBeat / totalBeats) * 100;
+            const maxAllowedPct = Math.max(2.5, nextLeftPct - leftPct - 0.5);
+            const widthPct = Math.max(3.2, Math.min(rawWidthPct, maxAllowedPct));
+            const isLong = item.spanBeat >= 0.9 && widthPct >= 16;
+            return this.renderTimelineNoteHTML(item.note, leftPct, widthPct, isLong);
+          })
+          .join('');
+
+        const compactBarW = Math.round(Math.max(totalBeats * 62, playable.length * 26 + 16));
+
+        return `
+          <div class="measure-box" data-measure="${measure.index}" style="--beats:${totalBeats}; --compact-bar-w:${compactBarW}px;">
+            <div class="measure-track ${hasLyrics ? 'with-lyrics' : ''}">
+              ${chordBadge}
+              <span class="measure-bar-num">${measure.index + 1}</span>
+              ${notesHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private renderCompactNoteHTML(note: ScoreNote): string {
+    if (note.isRest) {
+      return `<span class="note-token compact-token is-rest"><span class="note-token-top">0</span></span>`;
+    }
+
+    const beams: 0 | 1 | 2 =
+      note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
+    const dotted =
+      Math.abs(note.duration - 1.5) < 0.02 ||
+      Math.abs(note.duration - 0.75) < 0.02 ||
+      Math.abs(note.duration - 0.375) < 0.02;
+    const sustainCount =
+      note.duration >= 2 && Number.isInteger(note.duration) ? note.duration - 1 : 0;
+    const dashes = sustainCount > 0 ? `<span class="sustain-dash">${'—'.repeat(sustainCount)}</span>` : '';
+
+    const inner = note.midis
+      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
+      .join('');
+    const lyricHtml = note.lyric ? `<span class="note-lyric">${this.escapeHtml(note.lyric)}</span>` : '';
+
+    return `<span class="note-token compact-token ${note.lyric ? 'has-lyric' : ''}" data-step="${note.stepIndex}"><span class="note-token-top">${inner}${dashes}</span>${lyricHtml}</span>`;
+  }
+
+  private renderTimelineNoteHTML(
+    note: ScoreNote,
+    leftPct: number,
+    widthPct: number,
+    isLong: boolean,
+  ): string {
+    const beams: 0 | 1 | 2 =
+      note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
+    const dotted =
+      Math.abs(note.duration - 1.5) < 0.02 ||
+      Math.abs(note.duration - 0.75) < 0.02 ||
+      Math.abs(note.duration - 0.375) < 0.02;
+
+    const inner = note.midis
+      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
+      .join('');
+    const lyricHtml = note.lyric ? `<span class="note-lyric">${this.escapeHtml(note.lyric)}</span>` : '';
+
+    return `
+      <span
+        class="note-token timeline-pill ${isLong ? 'is-long' : ''} ${note.lyric ? 'has-lyric' : ''}"
+        data-step="${note.stepIndex}"
+        style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%;"
+      >
+        <span class="note-token-top">${inner}</span>
+        ${lyricHtml}
+      </span>
+    `;
+  }
+
+  private renderPianoKeysHTML(): string {
+    const { keys, whiteCount } = this.keyboardWindow;
+    const whiteKeys = keys.filter((k) => !k.isBlack);
+    const blackKeys = keys.filter((k) => k.isBlack);
+
+    const shouldDimBlack =
+      this.prefs.dimUnusedBlackKeys && !this.currentSong.usesAccidentals;
+    const shouldLockBlack = shouldDimBlack && this.prefs.playMode === 'guided';
+
+    const whiteHtml = whiteKeys
+      .map((key) => {
+        const pcHint = midiToPcKeyHint(key.midi);
+        const labelHtml = this.renderKeyLabelHTML(key.midi, false);
+        const subHtml =
+          this.prefs.labelMode === 'jianpu' && key.jianpu.degree === 1
+            ? `<span class="key-sub-label">${key.name}</span>`
+            : '';
+        return `
+          <div class="piano-key white" data-midi="${key.midi}" role="button" aria-label="${key.name}">
+            ${pcHint ? `<span class="key-pc-hint">${pcHint}</span>` : ''}
+            ${labelHtml}
+            ${subHtml}
+          </div>
+        `;
+      })
+      .join('');
+
+    const whiteWidthPct = 100 / whiteCount;
+    const blackWidthPct = whiteWidthPct * 0.62;
+
+    const blackHtml = blackKeys
+      .map((key) => {
+        const leftPct = (key.whiteIndex + 1) * whiteWidthPct - blackWidthPct / 2;
+        const pcHint = midiToPcKeyHint(key.midi);
+        const labelHtml = this.renderKeyLabelHTML(key.midi, true);
+        const classes = [
+          'piano-key',
+          'black',
+          shouldDimBlack ? 'dimmed' : '',
+          shouldLockBlack ? 'locked' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `
+          <div
+            class="${classes}"
+            data-midi="${key.midi}"
+            style="left:${leftPct.toFixed(3)}%; width:${blackWidthPct.toFixed(3)}%;"
+            role="button"
+            aria-label="${key.name}"
+          >
+            ${pcHint ? `<span class="key-pc-hint">${pcHint}</span>` : ''}
+            ${labelHtml}
+          </div>
+        `;
+      })
+      .join('');
+
+    return `<div class="white-keys-layer">${whiteHtml}</div>${blackHtml}`;
+  }
+
+  private renderKeyLabelHTML(midi: number, isBlack: boolean): string {
+    const info = midiToJianpu(midi);
+    if (this.prefs.labelMode === 'minimal') {
+      if (!isBlack && info.degree === 1) {
+        return `<span class="key-label">${midiToName(midi)}</span>`;
+      }
+      return '';
+    }
+    if (this.prefs.labelMode === 'note') {
+      return `<span class="key-label">${midiToName(midi)}</span>`;
+    }
+    // Default: Jianpu
+    return `<span class="key-label">${renderJianpuHTML(info)}</span>`;
+  }
+
+  private renderModalHTML(): string {
+    if (!this.activeModal) return '';
+
+    if (this.activeModal === 'songs') {
+      return this.renderSongsModalHTML();
+    }
+    if (this.activeModal === 'import') {
+      return this.renderImportModalHTML();
+    }
+    if (this.activeModal === 'settings') {
+      return this.renderSettingsModalHTML();
+    }
+    if (this.activeModal === 'help') {
+      return this.renderHelpModalHTML();
+    }
+    return '';
+  }
+
+  private renderSongsModalHTML(): string {
+    const allSongs = this.getAllSongs();
+    const categories: ('全部' | SongCategory)[] = ['全部', '流行热歌', '古典名曲', '动漫影视', '我的导入'];
+
+    const filteredSongs =
+      this.libraryCategory === '全部'
+        ? allSongs
+        : allSongs.filter((s) => s.category === this.libraryCategory);
+
+    const getCatClass = (cat: SongCategory) => {
+      if (cat === '流行热歌') return 'cat-pop';
+      if (cat === '古典名曲') return 'cat-classical';
+      if (cat === '动漫影视') return 'cat-anime';
+      return 'cat-custom';
+    };
+
+    const renderCard = (song: Song) => {
+      const isCustom = !song.builtin;
+      const isSelected = song.id === this.masterSong.id;
+      const initial = song.title.slice(0, 1);
+      const effBpm = this.getEffectiveBpm(song);
+
+      return `
+        <div class="library-card ${isSelected ? 'selected' : ''}" data-select-song="${song.id}">
+          <div class="library-artwork ${getCatClass(song.category)}">${this.escapeHtml(initial)}</div>
+          <div class="library-card-info">
+            <div class="library-card-title">${this.escapeHtml(song.title)}</div>
+            <div class="library-card-artist">${this.escapeHtml(song.artist ?? song.category)}</div>
+            ${song.subtitle ? `<div class="library-card-desc">${this.escapeHtml(song.subtitle)}</div>` : ''}
+            <div class="library-card-tags">
+              <span class="micro-tag">${effBpm} BPM</span>
+              ${song.hasLyrics ? '<span class="micro-tag accent">含歌词</span>' : ''}
+              ${song.hasHighlightVersion ? '<span class="micro-tag accent">精简/完整</span>' : ''}
+              ${!song.usesAccidentals ? '<span class="micro-tag">纯白键</span>' : ''}
+            </div>
+          </div>
+          ${
+            isCustom
+              ? `<div class="song-item-actions">
+                   <button class="icon-btn" data-export-song="${song.id}" title="导出 .txt">${ICONS.download}</button>
+                   <button class="icon-btn" data-delete-song="${song.id}" title="删除乐谱">${ICONS.trash}</button>
+                 </div>`
+              : isSelected
+                ? `<span style="color:var(--accent); flex-shrink:0;">${ICONS.check}</span>`
+                : ''
+          }
+        </div>
+      `;
+    };
+
+    return `
+      <div class="backdrop">
+        <div class="modal-sheet wide" role="dialog" aria-modal="true" data-stop-prop>
+          <div class="modal-header">
+            <h3 class="modal-title">曲库（${allSongs.length} 首）</h3>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button class="pill-btn active" data-action="open-import">${ICONS.plus}导入 .mid / 简谱</button>
+              <button class="icon-btn" data-action="close-modal" aria-label="关闭">${ICONS.close}</button>
+            </div>
+          </div>
+
+          <div class="library-tabs" role="tablist">
+            ${categories
+              .map((cat) => {
+                const count =
+                  cat === '全部'
+                    ? allSongs.length
+                    : allSongs.filter((s) => s.category === cat).length;
+                if (cat === '我的导入' && count === 0) return '';
+                return `<button class="library-tab ${this.libraryCategory === cat ? 'active' : ''}" data-lib-cat="${cat}">${cat} (${count})</button>`;
+              })
+              .join('')}
+          </div>
+
+          <div class="modal-body">
+            <div class="library-grid">
+              ${filteredSongs.map((s) => renderCard(s)).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderImportModalHTML(): string {
+    const hasMidi = this.pendingMidiBuffer !== null;
+    const midiRes = this.pendingMidiResult;
+
+    const preview = this.importTab === 'text' && this.importDraft.trim() ? parseScoreText(this.importDraft) : null;
+    const canConfirm =
+      this.importTab === 'midi' ? Boolean(hasMidi && midiRes?.ok && midiRes.song) : Boolean(preview?.ok);
+
+    let midiBodyHtml = '';
+    if (hasMidi) {
+      if (midiRes?.ok && midiRes.song) {
+        const s = midiRes.song;
+        const timeline = buildSongTimeline(s);
+        const durText = formatDurationMMSS(timeline.totalDurationSec);
+        midiBodyHtml = `
+          <div class="midi-preview-card">
+            <div class="midi-preview-top">
+              <div>
+                <div class="midi-preview-title">${this.escapeHtml(s.title)}</div>
+                <div class="midi-preview-meta">
+                  原曲 ${s.bpm} BPM · 1× 时长 ${durText} · 共 ${s.playableSteps.length} 音符 · ${
+                    (midiRes.blackKeyCount ?? 0) === 0 ? '纯白键' : `含 ${midiRes.blackKeyCount} 处黑键`
+                  }
+                </div>
+              </div>
+              <button class="pill-btn subtle" data-action="clear-midi">重选</button>
+            </div>
+            <div class="setting-row" style="padding: 8px 0 0; border-top: 1px solid var(--border);">
+              <div>
+                <div class="setting-label" style="font-size:13px;">保持原曲原调</div>
+                <div class="setting-desc">关闭时自动智能移调减少黑键；开启后严格保留原曲音高</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" data-action-toggle="midi-keep-key" ${this.pendingMidiKeepKey ? 'checked' : ''} />
+                <span class="apple-slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="validation-box ok">
+            解析就绪：已自动分离右手旋律与左手伴奏轨，1× 播放与原 MIDI 节奏同步。
+          </div>
+        `;
+      } else {
+        midiBodyHtml = `
+          <div class="validation-box error">
+            ${this.escapeHtml(midiRes?.error ?? 'MIDI 文件解析失败')}
+          </div>
+          <div style="margin-top:12px;">
+            <button class="pill-btn" data-action="clear-midi">重新选择文件</button>
+          </div>
+        `;
+      }
+    } else {
+      midiBodyHtml = `
+        <label class="midi-dropzone" data-role="midi-dropzone">
+          <span class="midi-dropzone-icon">${ICONS.upload}</span>
+          <span class="midi-dropzone-title">拖拽 .mid 文件到此处，或点击选择</span>
+          <span class="midi-dropzone-sub">支持标准双轨钢琴 MIDI，自动分离右手旋律与左手伴奏</span>
+          <input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" data-role="midi-upload" style="display:none;" />
+        </label>
+
+        <div class="import-note-box">
+          <div><strong>如何获取标准 .mid 文件？</strong> 可在 <strong>人人钢琴网</strong>（下载 <strong>Midi文件</strong>）或 <strong>MuseScore</strong> 获取。</div>
+          <div style="margin-top:4px;"><strong>本地隐私存储：</strong>你导入的乐谱仅保存在当前浏览器本地，不会上传，也不会影响网页原有曲库，可随时在「我的导入」中删除。</div>
+        </div>
+      `;
+    }
+
+    const validationHtml = this.importTab === 'text' ? this.buildTextValidationHTML(preview) : '';
+    const textBodyHtml = `
+      <label class="field-label" for="score-input">粘贴纯文本简谱，或上传 .txt / .json 文件</label>
+      <textarea
+        id="score-input"
+        class="score-textarea"
+        placeholder="例如：\n标题: 小星星\n速度: 108\n拍号: 4/4\n\n1 1 5 5 | 6 6 5 - | 4 4 3 3 | 2 2 1 -"
+      >${this.escapeHtml(this.importDraft)}</textarea>
+
+      <div class="import-toolbar">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <label class="pill-btn" style="cursor:pointer;">
+            ${ICONS.upload}上传 .txt / .json
+            <input type="file" accept=".txt,.json,text/plain,application/json" data-role="text-upload" style="display:none;" />
+          </label>
+          <button class="pill-btn subtle" data-action="fill-sample">填入示例</button>
+        </div>
+        <span style="font-size:12px; color:var(--text-tertiary);">支持 3/ 半拍 · 3// 十六分 · 3. 附点 · - 延长</span>
+      </div>
+
+      <div data-role="import-validation">${validationHtml}</div>
+    `;
+
+    return `
+      <div class="backdrop">
+        <div class="modal-sheet" role="dialog" aria-modal="true" data-stop-prop>
+          <div class="modal-header">
+            <h3 class="modal-title">导入乐谱</h3>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <div class="segmented" role="tablist">
+                <button class="segmented-btn ${this.importTab === 'midi' ? 'active' : ''}" data-import-tab="midi">上传 .mid</button>
+                <button class="segmented-btn ${this.importTab === 'text' ? 'active' : ''}" data-import-tab="text">文本简谱</button>
+              </div>
+              <button class="icon-btn" data-action="close-modal" aria-label="关闭">${ICONS.close}</button>
+            </div>
+          </div>
+          <div class="modal-body">
+            ${this.importTab === 'midi' ? midiBodyHtml : textBodyHtml}
+          </div>
+          <div class="modal-footer">
+            <button class="btn-secondary" data-action="close-modal">取消</button>
+            <button
+              class="btn-primary"
+              data-action="confirm-import"
+              ${canConfirm ? '' : 'disabled'}
+            >保存并开弹</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private buildTextValidationHTML(preview: ReturnType<typeof parseScoreText> | null): string {
+    if (!preview) return '';
+    if (preview.ok && preview.song) {
+      const s = preview.song;
+      const report = s.rhythmReport;
+      const durText = formatDurationMMSS(report?.totalDurationSec ?? buildSongTimeline(s).totalDurationSec);
+      const rhythmBadge =
+        report?.rhythmQuality === 'exact'
+          ? '节拍规整'
+          : `第 ${report?.offBeatMeasures.slice(0, 3).join('、')} 等小节拍数不齐（可导入后点拍校准）`;
+      const cls = report?.rhythmQuality === 'exact' ? 'ok' : 'warn';
+      return `
+        <div class="validation-box ${cls}">
+          解析成功：《${this.escapeHtml(s.title)}》· ${s.measures.length} 小节 / ${s.playableSteps.length} 音符 · 1× 约 ${durText}（${s.bpm} BPM）· ${rhythmBadge}
+        </div>
+      `;
+    }
+    return `
+      <div class="validation-box error">
+        ${preview.errors.slice(0, 3).map((e) => `<div>• ${this.escapeHtml(e.message)}</div>`).join('')}
+      </div>
+    `;
+  }
+
+  private renderSettingsModalHTML(): string {
+    const startName = midiToName(this.keyboardWindow.startMidi);
+    const endName = midiToName(this.keyboardWindow.endMidi);
+    const effectiveBpm = this.getEffectiveBpm();
+    const isBpmOverridden = this.prefs.bpmOverrides[this.currentSong.id] !== undefined;
+    const timeline1x = buildSongTimeline(this.currentSong, effectiveBpm);
+
+    return `
+      <div class="backdrop">
+        <div class="modal-sheet narrow" role="dialog" aria-modal="true" data-stop-prop>
+          <div class="modal-header">
+            <h3 class="modal-title">琴键与节奏设置</h3>
+            <button class="icon-btn" data-action="close-modal" aria-label="关闭">${ICONS.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="setting-group">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">乐谱样式</div>
+                  <div class="setting-desc">极简为经典简谱排布；时间格按实际拍长显示疏密与停顿</div>
+                </div>
+                <div class="segmented">
+                  ${(['compact', 'timeline'] as ScoreStyle[])
+                    .map((style) => {
+                      const text = style === 'compact' ? '极简' : '时间格';
+                      return `<button class="segmented-btn ${this.prefs.scoreStyle === style ? 'active' : ''}" data-score-style="${style}">${text}</button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">琴键标注</div>
+                  <div class="setting-desc">选择键面上显示的音符标记</div>
+                </div>
+                <div class="segmented">
+                  ${(['jianpu', 'note', 'minimal'] as LabelMode[])
+                    .map((mode) => {
+                      const text = mode === 'jianpu' ? '简谱' : mode === 'note' ? '音名' : '极简';
+                      return `<button class="segmented-btn ${this.prefs.labelMode === mode ? 'active' : ''}" data-label-mode="${mode}">${text}</button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">纯白键曲淡化黑键</div>
+                  <div class="setting-desc">跟弹纯白键曲目时淡化并防误触黑键</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" data-toggle="dimUnusedBlackKeys" ${this.prefs.dimUnusedBlackKeys ? 'checked' : ''} />
+                  <span class="apple-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">自动左手钢琴伴奏</div>
+                  <div class="setting-desc">跟弹或示范时，自动播放对应的左手伴奏音轨</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" data-toggle="accompanimentEnabled" ${this.prefs.accompanimentEnabled ? 'checked' : ''} />
+                  <span class="apple-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">柔和延音踏板</div>
+                  <div class="setting-desc">松手后琴声自然延续</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" data-toggle="sustainEnabled" ${this.prefs.sustainEnabled ? 'checked' : ''} />
+                  <span class="apple-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">轻柔节拍器</div>
+                  <div class="setting-desc">默认关闭；开启后示范播放时伴随轻柔节拍声</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" data-toggle="metronomeEnabled" ${this.prefs.metronomeEnabled ? 'checked' : ''} />
+                  <span class="apple-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">显示电脑键盘字母</div>
+                  <div class="setting-desc">桌面端显示键位提示（平板触屏自动隐藏）</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" data-toggle="showPcHints" ${this.prefs.showPcHints ? 'checked' : ''} />
+                  <span class="apple-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-group">
+              <div class="setting-row" style="flex-direction:column; align-items:stretch; gap:10px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <div>
+                    <div class="setting-label">《${this.escapeHtml(this.currentSong.title)}》1× 原速校准</div>
+                    <div class="setting-desc" data-role="bpm-summary">
+                      当前 1× = ${effectiveBpm} BPM · 预计 ${formatDurationMMSS(timeline1x.totalDurationSec)}
+                    </div>
+                  </div>
+                  <button class="tap-btn" data-action="tap-tempo">跟着原曲点拍</button>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; justify-content:flex-end;">
+                  <button class="pill-btn" data-bpm-delta="-4">-4</button>
+                  <button class="pill-btn" data-bpm-delta="-1">-1</button>
+                  <button class="pill-btn" data-bpm-delta="1">+1</button>
+                  <button class="pill-btn" data-bpm-delta="4">+4</button>
+                  ${
+                    isBpmOverridden
+                      ? `<button class="pill-btn subtle" data-action="bpm-reset">恢复 ${this.currentSong.bpm}</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-group">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">琴键音域窗口</div>
+                  <div class="setting-desc">当前整屏显示 ${startName} – ${endName}（15 白键零滚动）</div>
+                </div>
+                <div style="display:flex; gap:6px;">
+                  <button class="pill-btn" data-shift="-3">左移</button>
+                  <button class="pill-btn subtle" data-shift="0">自动</button>
+                  <button class="pill-btn" data-shift="3">右移</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer" style="justify-content: space-between;">
+            <button class="btn-secondary" data-action="reset-settings">恢复默认设置</button>
+            <button class="btn-primary" data-action="close-modal">完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderHelpModalHTML(): string {
+    return `
+      <div class="backdrop">
+        <div class="modal-sheet" role="dialog" aria-modal="true" data-stop-prop>
+          <div class="modal-header">
+            <h3 class="modal-title">使用说明</h3>
+            <button class="icon-btn" data-action="close-modal" aria-label="关闭">${ICONS.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="guide-list">
+              <div class="guide-item">
+                <span class="guide-num">1</span>
+                <div>
+                  <h4>简谱读法</h4>
+                  <p>
+                    数字 <strong>1–7</strong> 对应 Do 到 Si；上方圆点代表高八度，下方圆点代表低八度；下划线表示半拍，<strong>—</strong> 表示延长，<strong>0</strong> 表示休止。
+                  </p>
+                </div>
+              </div>
+
+              <div class="guide-item">
+                <span class="guide-num">2</span>
+                <div>
+                  <h4>跟弹与自由模式</h4>
+                  <p>
+                    <strong>跟弹</strong>：琴键亮灯提示当前音，按对自动推进，点击乐谱任意音符可跳转。<br/>
+                    <strong>自由</strong>：完整看谱自由弹奏。点右上角<strong>「示范」</strong>（或按空格键）可直接试听。
+                  </p>
+                </div>
+              </div>
+
+              <div class="guide-item">
+                <span class="guide-num">3</span>
+                <div>
+                  <h4>触屏与键盘操作</h4>
+                  <p>
+                    平板与手机横屏支持多指触控；电脑键盘中音用 <span class="kbd">A</span>–<span class="kbd">J</span>，高音用 <span class="kbd">Q</span>–<span class="kbd">U</span>，低音用 <span class="kbd">Z</span>–<span class="kbd">M</span>，按住 <span class="kbd">Shift</span> 弹升半音黑键。
+                  </p>
+                </div>
+              </div>
+
+              <div class="guide-item">
+                <span class="guide-num">4</span>
+                <div>
+                  <h4>导入乐谱与速度校准</h4>
+                  <p>
+                    点<strong>「导入」</strong>可上传标准 <span class="kbd">.mid</span> 钢琴文件或粘贴文本简谱，自动保存到本机曲库；在设置中可通过点拍微调每首曲目的 1× 速度。
+                  </p>
+                </div>
+              </div>
+
+              <div class="guide-item">
+                <span class="guide-num">5</span>
+                <div>
+                  <h4>离线全屏使用</h4>
+                  <p>
+                    在 iPad / iPhone Safari 点击分享 → 选择<strong>「添加到主屏幕」</strong>，即可全屏离线使用。
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-primary" data-action="close-modal">开始弹琴</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private cacheDomRefs(): void {
+    this.pianoSurfaceEl = this.root.querySelector('[data-role="piano-surface"]');
+    this.audioDotEl = this.root.querySelector('[data-role="audio-dot"]');
+    this.progressTextEl = this.root.querySelector('[data-role="progress-text"]');
+    this.progressFillEl = this.root.querySelector('[data-role="progress-fill"]');
+
+    this.root.querySelectorAll<HTMLElement>('.piano-key').forEach((el) => {
+      const midi = Number(el.dataset.midi);
+      if (Number.isFinite(midi)) {
+        this.keyElements.set(midi, el);
+      }
+    });
+
+    this.root.querySelectorAll<HTMLElement>('.note-token[data-step]').forEach((el) => {
+      const idx = Number(el.dataset.step);
+      if (Number.isFinite(idx)) {
+        this.stepElements.set(idx, el);
+      }
+    });
+
+    this.root.querySelectorAll<HTMLElement>('[data-measure]').forEach((el) => {
+      const idx = Number(el.dataset.measure);
+      if (Number.isFinite(idx)) {
+        this.measureElements.set(idx, el);
+      }
+    });
+  }
+
+  private bindUiClicks(): void {
+    this.root.onclick = (e) => {
+      const target = e.target as HTMLElement;
+
+      // Backdrop close check
+      if (target.classList.contains('backdrop')) {
+        this.activeModal = null;
+        this.render();
+        return;
+      }
+
+      // Jump to note in score
+      const stepToken = target.closest<HTMLElement>('[data-step]');
+      if (stepToken && !target.closest('.modal-sheet')) {
+        const idx = Number(stepToken.dataset.step);
+        if (Number.isFinite(idx)) {
+          this.jumpToStep(idx);
+        }
+        return;
+      }
+
+      // Custom song export / delete buttons inside song picker
+      const exportId = target.closest<HTMLElement>('[data-export-song]')?.dataset.exportSong;
+      if (exportId) {
+        e.stopPropagation();
+        const song = this.findSongById(exportId);
+        if (song) this.downloadSongFile(song);
+        return;
+      }
+
+      const deleteId = target.closest<HTMLElement>('[data-delete-song]')?.dataset.deleteSong;
+      if (deleteId) {
+        e.stopPropagation();
+        this.deleteCustomSong(deleteId);
+        return;
+      }
+
+      const selectId = target.closest<HTMLElement>('[data-select-song]')?.dataset.selectSong;
+      if (selectId) {
+        this.selectSong(selectId);
+        return;
+      }
+
+      // Library category filter pill
+      const libCat = target.closest<HTMLElement>('[data-lib-cat]')?.dataset.libCat as
+        | ('全部' | SongCategory)
+        | undefined;
+      if (libCat) {
+        this.libraryCategory = libCat;
+        this.render();
+        return;
+      }
+
+      // Import modal tab switch (MIDI vs Text)
+      const importTab = target.closest<HTMLElement>('[data-import-tab]')?.dataset.importTab as
+        | 'midi'
+        | 'text'
+        | undefined;
+      if (importTab) {
+        this.importTab = importTab;
+        this.render();
+        return;
+      }
+
+      // Highlight / Full version toggle
+      const songVer = target.closest<HTMLElement>('[data-song-version]')?.dataset.songVersion as
+        | SongVersion
+        | undefined;
+      if (songVer) {
+        this.setSongVersion(songVer);
+        return;
+      }
+
+      // Score style switcher in settings (compact vs timeline)
+      const scoreStyle = target.closest<HTMLElement>('[data-score-style]')?.dataset.scoreStyle as
+        | ScoreStyle
+        | undefined;
+      if (scoreStyle) {
+        this.prefs.scoreStyle = scoreStyle;
+        this.savePrefs();
+        this.render();
+        return;
+      }
+
+      // Label mode switcher in settings
+      const labelMode = target.closest<HTMLElement>('[data-label-mode]')?.dataset.labelMode as
+        | LabelMode
+        | undefined;
+      if (labelMode) {
+        this.prefs.labelMode = labelMode;
+        this.savePrefs();
+        this.render();
+        return;
+      }
+
+      // Range shift buttons in settings
+      const shiftStr = target.closest<HTMLElement>('[data-shift]')?.dataset.shift;
+      if (shiftStr !== undefined) {
+        const delta = Number(shiftStr);
+        this.manualShiftSteps = delta === 0 ? 0 : Math.max(-7, Math.min(7, this.manualShiftSteps + delta));
+        this.keyboardWindow = this.buildWindowForCurrentSong();
+        this.render();
+        return;
+      }
+
+      // Fine-tune BPM delta in settings
+      const bpmDeltaStr = target.closest<HTMLElement>('[data-bpm-delta]')?.dataset.bpmDelta;
+      if (bpmDeltaStr !== undefined) {
+        const delta = Number(bpmDeltaStr);
+        this.setSongBpmOverride(this.getEffectiveBpm() + delta);
+        this.render();
+        return;
+      }
+
+      // General named actions
+      const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
+      if (!action) return;
+
+      switch (action) {
+        case 'open-songs':
+          this.activeModal = 'songs';
+          this.render();
+          break;
+        case 'open-import':
+          this.activeModal = 'import';
+          this.render();
+          break;
+        case 'open-settings':
+          this.tapMeter.reset();
+          this.activeModal = 'settings';
+          this.render();
+          break;
+        case 'open-help':
+          this.activeModal = 'help';
+          this.render();
+          break;
+        case 'close-modal':
+          this.activeModal = null;
+          this.render();
+          break;
+        case 'mode-guided':
+          this.setPlayMode('guided');
+          break;
+        case 'mode-free':
+          this.setPlayMode('free');
+          break;
+        case 'toggle-demo':
+          this.toggleDemo();
+          break;
+        case 'restart':
+        case 'complete-replay':
+          this.restartSong();
+          break;
+        case 'complete-free':
+          this.setPlayMode('free');
+          break;
+        case 'cycle-tempo':
+          this.cycleTempo();
+          break;
+        case 'dismiss-portrait':
+          this.portraitDismissed = true;
+          this.root.querySelector('.portrait-overlay')?.classList.add('dismissed');
+          break;
+        case 'fill-sample':
+          this.clearPendingMidi();
+          this.importTab = 'text';
+          this.importDraft = IMPORT_SAMPLE_TEXT;
+          this.render();
+          break;
+        case 'clear-midi':
+          this.clearPendingMidi();
+          this.render();
+          break;
+        case 'tap-tempo': {
+          const result = this.tapMeter.tap();
+          if (result.bpm !== null) {
+            this.setSongBpmOverride(result.bpm);
+            this.render();
+            this.showToast(`已校准 1× = ${result.bpm} BPM（共点拍 ${result.tapCount} 次）`);
+          } else {
+            this.showToast('请跟着原曲鼓点继续点 3 下…');
+          }
+          break;
+        }
+        case 'bpm-reset':
+          this.clearSongBpmOverride();
+          this.render();
+          this.showToast(`已恢复默认原速 ${this.currentSong.bpm} BPM`);
+          break;
+        case 'reset-settings':
+          this.resetAllSettings();
+          break;
+        case 'confirm-import':
+          this.confirmImport();
+          break;
+      }
+    };
+
+    // Bind toggle switches in Settings modal
+    this.root.querySelectorAll<HTMLInputElement>('[data-toggle]').forEach((input) => {
+      input.onchange = () => {
+        const key = input.dataset.toggle as
+          | 'dimUnusedBlackKeys'
+          | 'sustainEnabled'
+          | 'accompanimentEnabled'
+          | 'metronomeEnabled'
+          | 'showPcHints';
+        this.prefs[key] = input.checked;
+        if (key === 'sustainEnabled') {
+          this.audio.setSustain(input.checked);
+        }
+        this.savePrefs();
+        this.render();
+      };
+    });
+
+    // Bind MIDI "keep original key" toggle inside Import modal
+    const midiKeepToggle = this.root.querySelector<HTMLInputElement>(
+      '[data-action-toggle="midi-keep-key"]',
+    );
+    if (midiKeepToggle) {
+      midiKeepToggle.onchange = () => {
+        this.pendingMidiKeepKey = midiKeepToggle.checked;
+        if (this.pendingMidiBuffer) {
+          this.pendingMidiResult = parseMidiArrayBuffer(this.pendingMidiBuffer, {
+            title: this.pendingMidiFileName,
+            keepOriginalKey: this.pendingMidiKeepKey,
+          });
+          this.render();
+        }
+      };
+    }
+
+    // Bind MIDI hero file upload + drag-and-drop zone
+    const loadMidiFile = async (file: File) => {
+      const buf = await file.arrayBuffer();
+      this.pendingMidiBuffer = buf;
+      this.pendingMidiFileName = file.name;
+      this.pendingMidiKeepKey = false;
+      this.pendingMidiResult = parseMidiArrayBuffer(buf, {
+        title: file.name,
+        keepOriginalKey: false,
+      });
+      this.importTab = 'midi';
+      this.render();
+      this.showToast(`已解析 MIDI：${file.name}`);
+    };
+
+    const midiInput = this.root.querySelector<HTMLInputElement>('[data-role="midi-upload"]');
+    if (midiInput) {
+      midiInput.onchange = async () => {
+        const file = midiInput.files?.[0];
+        if (file) await loadMidiFile(file);
+      };
+    }
+
+    const dropzone = this.root.querySelector<HTMLElement>('[data-role="midi-dropzone"]');
+    if (dropzone) {
+      dropzone.ondragover = (ev) => {
+        ev.preventDefault();
+        dropzone.classList.add('dragging');
+      };
+      dropzone.ondragleave = () => {
+        dropzone.classList.remove('dragging');
+      };
+      dropzone.ondrop = async (ev) => {
+        ev.preventDefault();
+        dropzone.classList.remove('dragging');
+        const file = ev.dataTransfer?.files?.[0];
+        if (!file) return;
+        if (/\.(mid|midi)$/i.test(file.name)) {
+          await loadMidiFile(file);
+        } else {
+          this.showToast('请拖入标准 .mid / .midi 文件');
+        }
+      };
+    }
+
+    // Bind Import modal textarea live validation & text file upload
+    const textarea = this.root.querySelector<HTMLTextAreaElement>('#score-input');
+    if (textarea) {
+      textarea.oninput = () => {
+        this.importDraft = textarea.value;
+        this.updateImportValidationLive();
+      };
+    }
+
+    const textInput = this.root.querySelector<HTMLInputElement>('[data-role="text-upload"]');
+    if (textInput) {
+      textInput.onchange = async () => {
+        const file = textInput.files?.[0];
+        if (!file) return;
+        this.clearPendingMidi();
+        const text = await file.text();
+        this.importDraft = text;
+        if (textarea) textarea.value = text;
+        this.updateImportValidationLive();
+        this.showToast(`已读取文件：${file.name}`);
+      };
+    }
+  }
+
+  private clearPendingMidi(): void {
+    this.pendingMidiBuffer = null;
+    this.pendingMidiFileName = '';
+    this.pendingMidiKeepKey = false;
+    this.pendingMidiResult = null;
+  }
+
+  private updateImportValidationLive(): void {
+    const box = this.root.querySelector('[data-role="import-validation"]');
+    const btn = this.root.querySelector<HTMLButtonElement>('[data-action="confirm-import"]');
+    if (!box || !btn) return;
+
+    const trimmed = this.importDraft.trim();
+    if (!trimmed) {
+      box.innerHTML = '';
+      btn.disabled = true;
+      return;
+    }
+
+    const res = parseScoreText(trimmed);
+    box.innerHTML = this.buildTextValidationHTML(res);
+    btn.disabled = !res.ok;
+  }
+
+  private confirmImport(): void {
+    if (this.importTab === 'midi' && this.pendingMidiBuffer && this.pendingMidiResult?.ok && this.pendingMidiResult.song) {
+      const midiSong = this.pendingMidiResult.song;
+      this.customSongs = [midiSong, ...this.customSongs];
+      saveCustomSongs(this.customSongs);
+      this.clearPendingMidi();
+      this.selectSong(midiSong.id);
+      this.showToast(`已导入《${midiSong.title}》`);
+      return;
+    }
+
+    const res = parseScoreText(this.importDraft);
+    if (!res.ok || !res.song) {
+      this.showToast(res.errors[0]?.message ?? '乐谱格式有误');
+      return;
+    }
+
+    this.customSongs = [res.song, ...this.customSongs];
+    saveCustomSongs(this.customSongs);
+    this.importDraft = '';
+    this.selectSong(res.song.id);
+    this.showToast(`已导入《${res.song.title}》`);
+  }
+
+  private escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "piano-lite",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "轻琴 PianoLite — 面向零基础用户的极简平板优先 Web/PWA 钢琴与简谱跟弹工具",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vite-plugin-pwa": "^0.21.1",
+    "vitest": "^3.0.9"
+  }
+}
