@@ -901,27 +901,34 @@ export class PianoLiteApp {
               )}
             </div>
             <div class="score-meta-right">
-              ${
-                this.masterSong.hasHighlightVersion
-                  ? `<div class="version-segmented" role="group" aria-label="曲谱版本">
-                       <button class="version-btn ${this.prefs.songVersion === 'highlight' ? 'active' : ''}" data-song-version="highlight">精简</button>
-                       <button class="version-btn ${this.prefs.songVersion === 'full' ? 'active' : ''}" data-song-version="full">完整</button>
-                     </div>`
-                  : ''
-              }
-              <div class="score-chips-row">
-                <button
-                  class="tempo-chip ${this.prefs.keyboardLayout === 'simple7' ? 'is-simple7' : ''}"
-                  data-action="toggle-layout"
-                  title="切换标准 15 键 / 简易 1–7 单排大键"
-                >${this.prefs.keyboardLayout === 'simple7' ? '7键' : '15键'}</button>
-                <button class="tempo-chip" data-action="cycle-tempo" title="切换示范倍速 (0.5× / 0.75× / 1× / 1.25×)">${this.prefs.tempoMultiplier}×</button>
+              <div class="score-switches-row">
+                <div class="score-segmented" role="group" aria-label="键盘模式" title="切换简易 1–7 单排大键或标准 15 键">
+                  <button
+                    class="score-seg-btn ${this.prefs.keyboardLayout === 'simple7' ? 'active' : ''}"
+                    data-keyboard-layout="simple7"
+                  >7键</button>
+                  <button
+                    class="score-seg-btn ${this.prefs.keyboardLayout === 'standard' ? 'active' : ''}"
+                    data-keyboard-layout="standard"
+                  >15键</button>
+                </div>
+                ${
+                  this.masterSong.hasHighlightVersion
+                    ? `<div class="score-segmented" role="group" aria-label="曲谱篇幅" title="切换精简片段或完整全曲">
+                         <button class="score-seg-btn ${this.prefs.songVersion === 'highlight' ? 'active' : ''}" data-song-version="highlight">精简</button>
+                         <button class="score-seg-btn ${this.prefs.songVersion === 'full' ? 'active' : ''}" data-song-version="full">完整</button>
+                       </div>`
+                    : ''
+                }
               </div>
-              ${
-                this.prefs.playMode === 'guided'
-                  ? `<span class="progress-text" data-role="progress-text">${doneSteps} / ${totalSteps}</span>`
-                  : `<span class="progress-text">${this.currentSong.measures.length} 小节 · ${this.getEffectiveBpm()} BPM</span>`
-              }
+              <div class="score-chips-row">
+                <button class="tempo-chip" data-action="cycle-tempo" title="切换示范倍速 (0.5× / 0.75× / 1× / 1.25×)">${this.prefs.tempoMultiplier}×</button>
+                ${
+                  this.prefs.playMode === 'guided'
+                    ? `<span class="progress-text" data-role="progress-text">${doneSteps} / ${totalSteps}</span>`
+                    : `<span class="progress-text">${this.currentSong.measures.length} 小节 · ${this.getEffectiveBpm()} BPM</span>`
+                }
+              </div>
             </div>
           </div>
           ${
@@ -1839,11 +1846,11 @@ export class PianoLiteApp {
         return;
       }
 
-      // Keyboard layout switcher in settings (standard 15-key vs simple 1-7)
+      // Keyboard layout switcher (inline score bar or settings modal)
       const kbLayout = target.closest<HTMLElement>('[data-keyboard-layout]')?.dataset
         .keyboardLayout as KeyboardLayout | undefined;
       if (kbLayout) {
-        this.setKeyboardLayout(kbLayout, false);
+        this.setKeyboardLayout(kbLayout, !target.closest('.modal-sheet'));
         return;
       }
 

@@ -368,20 +368,26 @@ body {
   flex-shrink: 0;
 }
 
+.score-switches-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .score-chips-row {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .tempo-chip {
-  height: 24px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -722,32 +728,40 @@ body {
   z-index: 1;
 }
 
-.version-segmented {
+/* Prominent yet refined Apple segmented switches for 7键|15键 & 精简|完整 */
+.score-segmented {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(118, 118, 128, 0.12);
+  align-items: center;
+  padding: 2.5px;
+  border-radius: 10px;
+  background: rgba(0, 122, 255, 0.085);
+  border: 1px solid rgba(0, 122, 255, 0.16);
   gap: 2px;
 }
 
-.version-btn {
-  height: 22px;
-  padding: 0 8px;
+.score-seg-btn {
+  height: 23px;
+  padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7.5px;
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 11.5px;
+  color: #48484e;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.version-btn.active {
-  background: var(--surface);
+.score-seg-btn:hover {
   color: var(--text-primary);
+}
+
+.score-seg-btn.active {
+  background: var(--surface);
+  color: var(--accent);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 122, 255, 0.12);
 }
 
 .note-token:hover {
@@ -2067,13 +2081,21 @@ body {
   }
   .score-meta-right {
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     align-items: center;
   }
-  .version-btn {
+  .score-switches-row {
+    gap: 4px;
+  }
+  .score-segmented {
+    padding: 2px;
+    border-radius: 7px;
+  }
+  .score-seg-btn {
     height: 18px;
     padding: 0 6px;
-    font-size: 10px;
+    font-size: 10.5px;
+    border-radius: 5px;
   }
   .tempo-chip {
     height: 18px;
@@ -2232,5 +2254,19 @@ body {
 @media (max-width: 720px) {
   .hide-sm {
     display: none;
+  }
+}
+
+@media (max-width: 640px) and (min-height: 481px) {
+  .score-header {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .score-meta-right {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 }
