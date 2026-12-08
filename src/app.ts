@@ -527,11 +527,11 @@ export class PianoLiteApp {
       this.scrollTokenIntoScoreView(activeTokenEl);
     }
 
-    // Update guided piano key lights
+    // Update guided piano key lights (only in Guided mode; Casual mode keeps the keyboard pure & immersive)
     for (const el of this.keyElements.values()) {
       el.classList.remove('guided');
     }
-    if (!this.completed) {
+    if (!this.completed && this.prefs.playMode === 'guided') {
       const curStep = this.currentSong.playableSteps[this.currentStepIndex];
       if (curStep) {
         for (const m of curStep.midis) {
