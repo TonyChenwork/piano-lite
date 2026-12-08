@@ -8,7 +8,11 @@ import {
   midiToName,
   type KeyboardWindow,
 } from './core/notes';
-import { midiToPcKeyHint, PcKeyboardController } from './core/pcKeyboard';
+import {
+  isCasualVirtualKeyId,
+  midiToPcKeyHint,
+  PcKeyboardController,
+} from './core/pcKeyboard';
 import { GuidedPlayheadController, type GuidedPlayheadSnapshot } from './core/playheadTracker';
 import { PointerPianoController } from './core/pointerEngine';
 import {
@@ -67,13 +71,14 @@ export class PianoLiteApp {
   private pointerCtrl: PointerPianoController;
   private pcKeyCtrl: PcKeyboardController;
 
-  // Guided mode state
+  // Guided & Casual step-mode state
   private currentStepIndex = 0;
   private stepHitMidis = new Set<number>();
   private completed = false;
   private lastAccompaniedMeasureIdx = -1;
-  /** Maps pressed display key MIDI -> actual sounding MIDI(s) for clean noteOff in simple7 mode */
-  private activeSoundingMidis = new Map<number, number[]>();
+  /** Maps input key ID (display MIDI or casual virtual key ID) -> sounding MIDI(s) + lit visual key(s) */
+  private activeNoteSessions = new Map<number, { soundMidis: number[]; visualKeyMidis: number[] }>();
+  private keyVisualRefCount = new Map<number, number>();
 
   // Demo playback state (Hardware AudioContext Lookahead Scheduler: idle | playing | paused)
   private scheduler: HardwareScoreScheduler;
@@ -145,9 +150,18 @@ export class PianoLiteApp {
     this.pointerCtrl = new PointerPianoController(callbacks);
     this.pcKeyCtrl = new PcKeyboardController(callbacks);
     this.pcKeyCtrl.setSimple7Mode(this.prefs.keyboardLayout === 'simple7');
+    this.pcKeyCtrl.setCasualMode(this.prefs.playMode === 'casual');
 
     this.bindGlobalEvents();
     this.render();
+
+    if (this.prefs.playMode === 'casual') {
+      this.showToast('随心模式：按任意琴键或键盘字母/数字即可顺谱演奏');
+    }
+  }
+
+  private isStepMode(): boolean {
+    return this.prefs.playMode === 'casual' || this.prefs.playMode === 'guided';
   }
 
   private getAllSongs(): Song[] {
@@ -216,73 +230,119 @@ export class PianoLiteApp {
     return midi;
   }
 
-  private handleNoteOn(midi: number, velocity = 0.85): void {
+  private clearAllActiveNoteSessions(): void {
+    this.activeNoteSessions.clear();
+    this.keyVisualRefCount.clear();
+    for (const el of this.keyElements.values()) {
+      el.classList.remove('active');
+    }
+  }
+
+  private retainVisualKeys(visualKeyMidis: number[]): void {
+    for (const vk of visualKeyMidis) {
+      const next = (this.keyVisualRefCount.get(vk) ?? 0) + 1;
+      this.keyVisualRefCount.set(vk, next);
+      this.keyElements.get(vk)?.classList.add('active');
+    }
+  }
+
+  private releaseVisualKeys(visualKeyMidis: number[]): void {
+    for (const vk of visualKeyMidis) {
+      const next = (this.keyVisualRefCount.get(vk) ?? 1) - 1;
+      if (next <= 0) {
+        this.keyVisualRefCount.delete(vk);
+        this.keyElements.get(vk)?.classList.remove('active');
+      } else {
+        this.keyVisualRefCount.set(vk, next);
+      }
+    }
+  }
+
+  private handleNoteOn(inputId: number, velocity = 0.85): void {
     void this.audio.ensureUnlocked();
     if (this.demoState !== 'idle') {
       this.stopDemo();
     }
 
-    const keyMidi = this.toDisplayKeyMidi(midi);
-    let soundMidis: number[] = [midi];
-    let guidedMinHoldSec = 0;
+    const isVirtual = isCasualVirtualKeyId(inputId);
+    const sessionKey = isVirtual ? inputId : this.toDisplayKeyMidi(inputId);
+    let soundMidis: number[] = isVirtual ? [] : [inputId];
+    let visualKeyMidis: number[] = isVirtual ? [] : [sessionKey];
+    let targetDurationSec = 0;
+    let shouldAdvanceCasual = false;
 
-    // In Guided mode:
-    // 1. In simple7 mode, pressing the lit 1–7 key plays the song's authentic pitch & octave.
-    // 2. When hitting the target note, preserve its natural musical hold duration (up to 1.4s)
-    //    so quick taps or repeated same-key notes (like 2 -> 2 in Moonlight Sonata) never cut off abruptly!
-    if (this.prefs.playMode === 'guided' && !this.completed) {
+    if (this.prefs.playMode === 'casual' && !this.completed) {
+      // Casual (随心) mode: ANY piano key or PC alphanumeric key plays the exact current song note
+      // and illuminates the real sounding key on the keyboard so the player focuses purely on rhythm!
+      const step = this.currentSong.playableSteps[this.currentStepIndex];
+      if (step && step.midis.length > 0) {
+        soundMidis = [...step.midis];
+        visualKeyMidis = [...new Set(step.midis.map((m) => this.toDisplayKeyMidi(m)))];
+        const ev = this.currentTimeline.events[this.currentStepIndex];
+        const speed = Math.max(0.25, this.prefs.tempoMultiplier);
+        if (ev) {
+          targetDurationSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
+        }
+        shouldAdvanceCasual = true;
+      }
+    } else if (this.prefs.playMode === 'guided' && !this.completed && !isVirtual) {
       const step = this.currentSong.playableSteps[this.currentStepIndex];
       if (step) {
         const matched =
           this.prefs.keyboardLayout === 'simple7'
-            ? step.midis.filter((m) => this.toDisplayKeyMidi(m) === keyMidi)
-            : step.midis.includes(keyMidi)
-              ? [keyMidi]
+            ? step.midis.filter((m) => this.toDisplayKeyMidi(m) === sessionKey)
+            : step.midis.includes(sessionKey)
+              ? [sessionKey]
               : [];
         if (matched.length > 0) {
           soundMidis = matched;
           const ev = this.currentTimeline.events[this.currentStepIndex];
           const speed = Math.max(0.25, this.prefs.tempoMultiplier);
           if (ev) {
-            guidedMinHoldSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
+            targetDurationSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
           }
         }
       }
     }
 
-    // Release any previous sounding pitch on this display key before re-triggering
-    const prevSounding = this.activeSoundingMidis.get(keyMidi);
-    if (prevSounding) {
-      for (const m of prevSounding) {
+    if (soundMidis.length === 0) return;
+
+    // Release any previous active session bound to this exact input key before re-triggering
+    const prevSession = this.activeNoteSessions.get(sessionKey);
+    if (prevSession) {
+      for (const m of prevSession.soundMidis) {
         this.audio.noteOff(m);
       }
+      this.releaseVisualKeys(prevSession.visualKeyMidis);
     }
-    this.activeSoundingMidis.set(keyMidi, soundMidis);
+
+    this.activeNoteSessions.set(sessionKey, { soundMidis, visualKeyMidis });
     for (const m of soundMidis) {
-      this.audio.noteOn(m, velocity, guidedMinHoldSec);
+      this.audio.noteOn(m, velocity, targetDurationSec);
     }
+    this.retainVisualKeys(visualKeyMidis);
 
-    const keyEl = this.keyElements.get(keyMidi);
-    keyEl?.classList.add('active');
-
-    if (this.prefs.playMode === 'guided' && !this.completed) {
-      this.checkGuidedStep(keyMidi);
+    if (shouldAdvanceCasual) {
+      this.advanceStepWithAccompaniment();
+    } else if (this.prefs.playMode === 'guided' && !this.completed && !isVirtual) {
+      this.checkGuidedStep(sessionKey);
     }
   }
 
-  private handleNoteOff(midi: number): void {
-    const keyMidi = this.toDisplayKeyMidi(midi);
-    const sounding = this.activeSoundingMidis.get(keyMidi);
-    if (sounding) {
-      this.activeSoundingMidis.delete(keyMidi);
-      for (const m of sounding) {
+  private handleNoteOff(inputId: number): void {
+    const isVirtual = isCasualVirtualKeyId(inputId);
+    const sessionKey = isVirtual ? inputId : this.toDisplayKeyMidi(inputId);
+    const session = this.activeNoteSessions.get(sessionKey);
+    if (session) {
+      this.activeNoteSessions.delete(sessionKey);
+      for (const m of session.soundMidis) {
         this.audio.noteOff(m);
       }
-    } else {
-      this.audio.noteOff(midi);
+      this.releaseVisualKeys(session.visualKeyMidis);
+    } else if (!isVirtual) {
+      this.audio.noteOff(inputId);
+      this.keyElements.get(sessionKey)?.classList.remove('active');
     }
-    const keyEl = this.keyElements.get(keyMidi);
-    keyEl?.classList.remove('active');
   }
 
   private checkGuidedStep(keyMidi: number): void {
@@ -303,7 +363,11 @@ export class PianoLiteApp {
     const allRequiredHit = step.midis.every((m) => this.stepHitMidis.has(m));
     if (!allRequiredHit) return;
 
-    // Trigger warm left-hand piano accompaniment in Guided mode!
+    this.advanceStepWithAccompaniment();
+  }
+
+  private advanceStepWithAccompaniment(): void {
+    // Trigger warm left-hand piano accompaniment in Casual & Guided modes!
     if (this.prefs.accompanimentEnabled) {
       if (this.currentSong.midiAccompaniment && this.currentSong.midiAccompaniment.length > 0) {
         this.triggerMidiAccompanimentForStep(this.currentStepIndex);
@@ -400,7 +464,7 @@ export class PianoLiteApp {
       this.root.querySelector('.complete-banner')?.remove();
     }
 
-    if (this.prefs.playMode === 'guided') {
+    if (this.isStepMode()) {
       this.updateGuidedVisuals(prevIdx, true);
     } else {
       // In Free mode, also highlight the chosen starting spot so clicking 示范 plays from here
@@ -425,7 +489,7 @@ export class PianoLiteApp {
   }
 
   private updateGuidedVisuals(prevStepIdx: number, fullRefresh = false): void {
-    if (this.prefs.playMode !== 'guided') return;
+    if (!this.isStepMode()) return;
 
     const total = this.currentSong.playableSteps.length;
 
@@ -560,7 +624,7 @@ export class PianoLiteApp {
   }
 
   private renderGuidedPlayheadSnapshot(snap: GuidedPlayheadSnapshot): void {
-    if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -569,7 +633,7 @@ export class PianoLiteApp {
 
   private snapPlayheadToGuidedStep(): void {
     this.stopGuidedPlayheadGlide();
-    if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -595,7 +659,7 @@ export class PianoLiteApp {
    * toward the next target note's left edge, then stops quietly there waiting (never overshoots or rushes).
    */
   private startGuidedPlayheadGlide(fromStepIdx: number, toStepIdx: number): void {
-    if (this.prefs.scoreStyle !== 'timeline' || this.prefs.playMode !== 'guided') {
+    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -622,7 +686,7 @@ export class PianoLiteApp {
           this.demoState !== 'idle' ||
           this.completed ||
           this.prefs.scoreStyle !== 'timeline' ||
-          this.prefs.playMode !== 'guided'
+          !this.isStepMode()
         ) {
           this.guidedGlideRafId = null;
           return;
@@ -641,7 +705,7 @@ export class PianoLiteApp {
 
   private handleDemoTimeUpdate(songTimeAt1x: number | null): void {
     if (songTimeAt1x === null) {
-      if (this.prefs.playMode === 'guided') {
+      if (this.isStepMode()) {
         this.snapPlayheadToGuidedStep();
       } else {
         this.clearPlayhead();
@@ -696,19 +760,24 @@ export class PianoLiteApp {
     if (!scoreCard) return;
     scoreCard.querySelector('.complete-banner')?.remove();
 
+    const isCasual = this.prefs.playMode === 'casual';
     const banner = document.createElement('div');
     banner.className = 'complete-banner';
     banner.innerHTML = `
       <div class="complete-banner-left">
         <span class="complete-check">${ICONS.check}</span>
         <div>
-          <div class="complete-title">完成《${this.escapeHtml(this.currentSong.title)}》</div>
-          <div class="complete-sub">可以再巩固一遍，或切换到自由模式不看亮灯自己弹</div>
+          <div class="complete-title">${isCasual ? '随心弹完' : '完成'}《${this.escapeHtml(this.currentSong.title)}》</div>
+          <div class="complete-sub">${
+            isCasual
+              ? '节奏感越来越顺了！可以再弹一遍，或切到「跟弹」模式练习找键位'
+              : '可以再巩固一遍，或切换到自由模式不看亮灯自己弹'
+          }</div>
         </div>
       </div>
       <div class="complete-actions">
         <button class="btn-secondary" data-action="complete-replay">再弹一遍</button>
-        <button class="btn-primary" data-action="complete-free">自由模式</button>
+        <button class="btn-primary" data-action="${isCasual ? 'mode-guided' : 'complete-free'}">${isCasual ? '切到跟弹' : '自由模式'}</button>
       </div>
     `;
     scoreCard.appendChild(banner);
@@ -751,7 +820,8 @@ export class PianoLiteApp {
     };
     this.manualShiftSteps = 0;
     this.pcKeyCtrl.setSimple7Mode(this.prefs.keyboardLayout === 'simple7');
-    this.activeSoundingMidis.clear();
+    this.pcKeyCtrl.setCasualMode(this.prefs.playMode === 'casual');
+    this.clearAllActiveNoteSessions();
     this.audio.setSustain(this.prefs.sustainEnabled);
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
     this.refreshCurrentTimeline();
@@ -928,11 +998,18 @@ export class PianoLiteApp {
   private setPlayMode(mode: PlayMode): void {
     if (this.prefs.playMode === mode) return;
     this.stopDemo();
+    this.pointerCtrl.releaseAll();
+    this.pcKeyCtrl.releaseAll();
+    this.clearAllActiveNoteSessions();
     this.prefs.playMode = mode;
+    this.pcKeyCtrl.setCasualMode(mode === 'casual');
     this.completed = false;
     this.stepHitMidis.clear();
     this.savePrefs();
     this.render();
+    if (mode === 'casual') {
+      this.showToast('随心模式：按任意琴键或键盘字母/数字即可顺谱演奏');
+    }
   }
 
   private setKeyboardLayout(layout: KeyboardLayout, notify = false): void {
@@ -940,7 +1017,7 @@ export class PianoLiteApp {
     this.stopDemo();
     this.pointerCtrl.releaseAll();
     this.pcKeyCtrl.releaseAll();
-    this.activeSoundingMidis.clear();
+    this.clearAllActiveNoteSessions();
     this.prefs.keyboardLayout = layout;
     this.pcKeyCtrl.setSimple7Mode(layout === 'simple7');
     this.stepHitMidis.clear();
@@ -1065,7 +1142,7 @@ export class PianoLiteApp {
     });
 
     window.addEventListener('resize', () => {
-      if (this.prefs.playMode === 'guided' && !this.completed) {
+      if (this.isStepMode() && !this.completed) {
         const activeToken = this.stepElements.get(this.currentStepIndex);
         if (activeToken) {
           this.scrollTokenIntoScoreView(activeToken);
@@ -1133,6 +1210,13 @@ export class PianoLiteApp {
         <div class="topbar-center">
           <div class="segmented" role="tablist" aria-label="弹奏模式">
             <button
+              class="segmented-btn ${this.prefs.playMode === 'casual' ? 'active' : ''}"
+              data-action="mode-casual"
+              role="tab"
+              aria-selected="${this.prefs.playMode === 'casual'}"
+              title="按任意琴键或字母数字键顺谱演奏，专注感受节奏"
+            >随心</button>
+            <button
               class="segmented-btn ${this.prefs.playMode === 'guided' ? 'active' : ''}"
               data-action="mode-guided"
               role="tab"
@@ -1152,7 +1236,7 @@ export class PianoLiteApp {
             ${this.renderDemoControlsHTML()}
           </div>
           ${
-            this.prefs.playMode === 'guided'
+            this.isStepMode()
               ? `<button class="icon-btn" data-action="restart" title="重头开始">${ICONS.restart}</button>`
               : ''
           }
@@ -1173,11 +1257,16 @@ export class PianoLiteApp {
         <section class="score-card" aria-label="简谱区">
           <div class="score-header">
             <div class="score-tip">
-              ${this.escapeHtml(
+              ${
+                this.prefs.playMode === 'casual'
+                  ? `<span class="casual-mode-pill" title="当前为随心体验模式：按任意键都会顺谱奏出正确音符，想练习找键可切「跟弹」">随心 · 按任意键顺谱演奏</span>`
+                  : ''
+              }
+              <span class="score-tip-text">${this.escapeHtml(
                 this.currentSong.tip ??
                   this.currentSong.subtitle ??
-                  '点击任意音符可从该处开始跟弹',
-              )}
+                  '点击任意音符可从该处开始演奏',
+              )}</span>
             </div>
             <div class="score-meta-right">
               <div class="score-switches-row">
@@ -1203,7 +1292,7 @@ export class PianoLiteApp {
               <div class="score-chips-row">
                 <button class="tempo-chip" data-action="cycle-tempo" title="切换示范倍速 (0.5× / 0.75× / 1× / 1.25×)">${this.prefs.tempoMultiplier}×</button>
                 ${
-                  this.prefs.playMode === 'guided'
+                  this.isStepMode()
                     ? `<span class="progress-text" data-role="progress-text">${doneSteps} / ${totalSteps}</span>`
                     : `<span class="progress-text">${this.currentSong.measures.length} 小节 · ${this.getEffectiveBpm()} BPM</span>`
                 }
@@ -1211,7 +1300,7 @@ export class PianoLiteApp {
             </div>
           </div>
           ${
-            this.prefs.playMode === 'guided'
+            this.isStepMode()
               ? `<div class="progress-track"><div class="progress-fill" data-role="progress-fill" style="width:${progressPct.toFixed(1)}%"></div></div>`
               : ''
           }
@@ -1246,7 +1335,7 @@ export class PianoLiteApp {
     this.bindUiClicks();
     this.updateAudioDot();
 
-    if (this.prefs.playMode === 'guided') {
+    if (this.isStepMode()) {
       this.updateGuidedVisuals(-1, true);
       if (this.completed) {
         this.renderCompletionBanner();
@@ -1966,10 +2055,11 @@ export class PianoLiteApp {
               <div class="guide-item">
                 <span class="guide-num">2</span>
                 <div>
-                  <h4>跟弹与自由模式</h4>
+                  <h4>随心、跟弹与自由模式</h4>
                   <p>
-                    <strong>跟弹</strong>：琴键亮灯提示当前音，按对自动推进，点击乐谱任意音符可跳转。<br/>
-                    <strong>自由</strong>：完整看谱自由弹奏。点右上角<strong>「示范」</strong>（或按空格键）可直接试听。
+                    <strong>随心</strong>：零门槛节奏体验！按任意琴键或电脑字母/数字键（<span class="kbd">A</span>–<span class="kbd">Z</span>、<span class="kbd">0</span>–<span class="kbd">9</span>）都会顺着乐谱奏出正确音符，专注感受旋律与拍子。<br/>
+                    <strong>跟弹</strong>：琴键亮灯提示当前音，按对自动推进，适合练习找键。<br/>
+                    <strong>自由</strong>：完整看谱自由弹奏。点右上角<strong>「示范」</strong>（空格可暂停/继续）试听，点击乐谱任意音符可从该处起播。
                   </p>
                 </div>
               </div>
@@ -2198,6 +2288,9 @@ export class PianoLiteApp {
         case 'close-modal':
           this.activeModal = null;
           this.render();
+          break;
+        case 'mode-casual':
+          this.setPlayMode('casual');
           break;
         case 'mode-guided':
           this.setPlayMode('guided');

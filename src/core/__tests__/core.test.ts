@@ -53,13 +53,14 @@ describe('notes & zero-scroll auto-window framing', () => {
 });
 
 describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
-  it('parses all 22 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
+  it('parses all 23 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
     const ids = BUILTIN_SONGS.map((s) => s.id);
     expect(ids).toEqual([
       'sunny-day',
       'blue-and-white-porcelain',
       'young-and-beautiful',
       'the-truth-that-you-leave',
+      'still-dre',
       'flower-dance',
       'summer',
       'castle-in-the-sky',
@@ -79,14 +80,19 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'amazing-grace',
       'scarborough-fair',
     ]);
-    expect(BUILTIN_SONGS.length).toBe(22);
+    expect(BUILTIN_SONGS.length).toBe(23);
 
     const easyCount = BUILTIN_SONGS.filter((s) => s.difficulty === '简单').length;
     const mediumCount = BUILTIN_SONGS.filter((s) => s.difficulty === '中等').length;
     const hardCount = BUILTIN_SONGS.filter((s) => s.difficulty === '困难').length;
     expect(easyCount).toBe(10);
-    expect(mediumCount).toBe(6);
+    expect(mediumCount).toBe(7);
     expect(hardCount).toBe(6);
+
+    const stillDre = BUILTIN_SONGS.find((s) => s.id === 'still-dre')!;
+    expect(stillDre.usesAccidentals).toBe(false);
+    expect(stillDre.bpm).toBe(92);
+    expect(stillDre.playableSteps.length).toBeGreaterThan(400);
 
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);
@@ -236,6 +242,18 @@ describe('PcKeyboardController — Jianpu mapping & Shift safety', () => {
     expect(ctrl.isMappedCode('Numpad2')).toBe(true);
     expect(ctrl.isMappedCode('Numpad3')).toBe(true);
     ctrl.setSimple7Mode(false);
+
+    // Casual (随心) mode accepts any alphanumeric key (e.g. K, L, Digit9) with unique virtual IDs
+    ctrl.setCasualMode(true);
+    expect(ctrl.isMappedCode('KeyK')).toBe(true);
+    const kId = ctrl.handleKeyDown({ code: 'KeyK' });
+    const lId = ctrl.handleKeyDown({ code: 'KeyL' });
+    expect(kId).not.toBeNull();
+    expect(lId).not.toBeNull();
+    expect(kId).not.toBe(lId);
+    expect(ctrl.handleKeyUp({ code: 'KeyK' })).toBe(kId);
+    expect(ctrl.handleKeyUp({ code: 'KeyL' })).toBe(lId);
+    ctrl.setCasualMode(false);
 
     ctrl.releaseAll();
     expect(ctrl.getActiveNotes()).toEqual([]);
@@ -407,7 +425,8 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
       expect(resolved?.measureIndex).toBe(a.measureIndex);
       expect(resolved?.leftPct).toBeCloseTo(Math.max(0.5, a.leftPct), 2);
     }
-    // Verify default keyboard layout is simple7, realistic ±0.22s tail-snap release, and DualPlayheadController
+    // Verify default playMode is casual (随心), keyboard layout is simple7, realistic ±0.22s tail-snap release
+    expect(DEFAULT_PREFS.playMode).toBe('casual');
     expect(DEFAULT_PREFS.keyboardLayout).toBe('simple7');
 
     // Tail Snap Window (±0.22s): genuine short tap stays short; release within final 0.22s smoothly snaps to targetEnd

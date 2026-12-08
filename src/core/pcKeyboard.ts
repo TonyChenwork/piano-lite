@@ -61,6 +61,25 @@ const CODE_MAP: Record<string, KeyBinding> = {
 
 const SHARPABLE_DEGREES = new Set([1, 2, 4, 5, 6]);
 
+/** All physical alphanumeric / punctuation keys accepted as "any key" in Casual (随心) mode */
+const CASUAL_KEY_CODES: string[] = [
+  'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ',
+  'KeyK', 'KeyL', 'KeyM', 'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT',
+  'KeyU', 'KeyV', 'KeyW', 'KeyX', 'KeyY', 'KeyZ',
+  'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+  'Numpad0', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6', 'Numpad7', 'Numpad8', 'Numpad9',
+  'Comma', 'Period', 'Slash', 'Semicolon', 'Quote', 'BracketLeft', 'BracketRight',
+];
+
+const CASUAL_CODE_TO_VIRTUAL_ID = new Map<string, number>(
+  CASUAL_KEY_CODES.map((code, idx) => [code, 1000 + idx]),
+);
+
+/** Returns true if `id` is a synthetic virtual key ID emitted by PcKeyboardController in Casual mode */
+export function isCasualVirtualKeyId(id: number): boolean {
+  return id >= 1000;
+}
+
 /** Returns the PC keycap hint for a given MIDI note (e.g., 60 -> "A", 61 -> "⇧A") */
 export function midiToPcKeyHint(midi: number): string | null {
   for (const [code, binding] of Object.entries(CODE_MAP)) {
@@ -91,6 +110,7 @@ export class PcKeyboardController {
   private codeToMidi = new Map<string, number>();
   private callbacks: PianoNoteCallbacks;
   private simple7Mode = false;
+  private casualMode = false;
 
   constructor(callbacks: PianoNoteCallbacks) {
     this.callbacks = callbacks;
@@ -103,16 +123,35 @@ export class PcKeyboardController {
     }
   }
 
+  setCasualMode(enabled: boolean): void {
+    if (this.casualMode !== enabled) {
+      this.releaseAll();
+      this.casualMode = enabled;
+    }
+  }
+
   /** Returns true if a physical key code is bound to piano playback (even on auto-repeat). */
   isMappedCode(code: string): boolean {
+    if (this.casualMode && CASUAL_CODE_TO_VIRTUAL_ID.has(code)) {
+      return true;
+    }
     return Object.prototype.hasOwnProperty.call(CODE_MAP, code);
   }
 
   handleKeyDown(e: KeyEventLike): number | null {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return null;
+    if (this.codeToMidi.has(e.code)) return null;
+
+    if (this.casualMode) {
+      const virtualId = CASUAL_CODE_TO_VIRTUAL_ID.get(e.code);
+      if (virtualId === undefined) return null;
+      this.codeToMidi.set(e.code, virtualId);
+      this.callbacks.onNoteOn(virtualId, 0.85);
+      return virtualId;
+    }
+
     const binding = CODE_MAP[e.code];
     if (!binding) return null;
-    if (this.codeToMidi.has(e.code)) return null;
 
     const midi = this.simple7Mode
       ? jianpuToMidi(binding.degree, 0, 0)
