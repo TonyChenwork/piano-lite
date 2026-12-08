@@ -29,9 +29,44 @@ const SAMPLE_MAP: SampleSpec[] = [
 ];
 
 interface ActiveVoice {
-  stop: (releaseSec?: number, immediate?: boolean) => void;
+  stop: (tauSec?: number, immediate?: boolean, stopTailSec?: number) => void;
   startedAt: number;
   targetEndAt: number;
+}
+
+/**
+ * Natural grand-piano register voicing balance:
+ * - Gently boosts bass/low-mid register (< C4) for warm wooden soundboard body
+ * - Gently tames upper treble (> C5) so felt hammers sound round & singing instead of sharp
+ */
+export function computeRegisterGain(midi: number): number {
+  if (midi < 60) {
+    return 1 + Math.min(0.12, (60 - midi) * 0.008);
+  }
+  if (midi > 72) {
+    return 1 - Math.min(0.16, (midi - 72) * 0.012);
+  }
+  return 1;
+}
+
+/**
+ * True natural exponential time constant (tau) for Web Audio `setTargetAtTime`:
+ * Unlike `exponentialRampToValueAtTime(0.0001, t + 1.65)` (whose effective tau was only 0.18s!),
+ * `setTargetAtTime` with tau = 1.05s preserves 62% warm resonance at 0.5s and 39% at 1.0s,
+ * letting the real Salamander Grand Piano sample ring out naturally with lush concert sustain.
+ */
+export function computeReleaseTimeConstant(
+  sustainPedal: boolean,
+  isScheduled = false,
+): { tauSec: number; stopTailSec: number } {
+  if (isScheduled) {
+    return sustainPedal
+      ? { tauSec: 0.85, stopTailSec: 3.4 }
+      : { tauSec: 0.34, stopTailSec: 1.4 };
+  }
+  return sustainPedal
+    ? { tauSec: 1.05, stopTailSec: 4.2 }
+    : { tauSec: 0.28, stopTailSec: 1.25 };
 }
 
 /**
@@ -94,7 +129,7 @@ export class PianoAudioEngine {
       const toRelease = [...this.sustainedMidis];
       this.sustainedMidis.clear();
       for (const midi of toRelease) {
-        this.releaseVoicesForMidi(midi, 0.45, true);
+        this.releaseVoicesForMidi(midi, 0.16, true, 0.72);
       }
     }
   }
@@ -114,25 +149,39 @@ export class PianoAudioEngine {
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.88;
+      this.masterGain.gain.value = 0.92;
 
+      // Warm wooden soundboard EQ: rich low-mid body (+3.2 dB @ 240 Hz) + silky felt treble (-2.8 dB @ 3.8 kHz)
+      const warmthFilter = this.ctx.createBiquadFilter();
+      warmthFilter.type = 'lowshelf';
+      warmthFilter.frequency.value = 240;
+      warmthFilter.gain.value = 3.2;
+
+      const brillianceFilter = this.ctx.createBiquadFilter();
+      brillianceFilter.type = 'highshelf';
+      brillianceFilter.frequency.value = 3800;
+      brillianceFilter.gain.value = -2.8;
+
+      // Transparent mastering limiter (no harsh sustain pumping on initial hammer transient)
       const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.value = -10;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 4;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.18;
+      compressor.threshold.value = -6;
+      compressor.knee.value = 14;
+      compressor.ratio.value = 2.5;
+      compressor.attack.value = 0.012;
+      compressor.release.value = 0.28;
 
       this.dryGain = this.ctx.createGain();
-      this.dryGain.gain.value = 0.9;
+      this.dryGain.gain.value = 0.86;
 
       this.wetGain = this.ctx.createGain();
-      this.wetGain.gain.value = 0.22;
+      this.wetGain.gain.value = 0.34;
 
       this.convolver = this.ctx.createConvolver();
-      this.convolver.buffer = this.createWarmHallImpulse(this.ctx, 1.45, 2.6);
+      this.convolver.buffer = this.createWarmHallImpulse(this.ctx, 2.35, 2.15);
 
-      this.dryGain.connect(compressor);
+      this.dryGain.connect(warmthFilter);
+      warmthFilter.connect(brillianceFilter);
+      brillianceFilter.connect(compressor);
       this.convolver.connect(this.wetGain);
       this.wetGain.connect(compressor);
       compressor.connect(this.masterGain);
@@ -190,12 +239,11 @@ export class PianoAudioEngine {
 
     this.sustainedMidis.delete(midi);
 
-    // Smoothly crossfade any older voice on the exact same key so repeated notes (e.g. 2 -> 2)
-    // sound silky and connected instead of choppy or muddy
+    // Smoothly crossfade older voices on the exact same key (allow up to 3 overlapping pedaled resonances)
     const existing = this.activeVoices.get(midi);
-    if (existing && existing.length >= 2) {
+    if (existing && existing.length >= 3) {
       const oldest = existing.shift();
-      oldest?.stop(0.16, true);
+      oldest?.stop(0.08, true, 0.36);
     }
 
     const clampedTarget = Math.max(0, Math.min(2.6, targetDurationSec));
@@ -210,9 +258,8 @@ export class PianoAudioEngine {
   }
 
   noteOff(midi: number): void {
-    // Warm concert half-pedal tail when sustain is on (1.65s); clean acoustic legato (0.75s) when off.
-    const releaseSec = this.sustainPedal ? 1.65 : 0.75;
-    this.releaseVoicesForMidi(midi, releaseSec, false);
+    const { tauSec, stopTailSec } = computeReleaseTimeConstant(this.sustainPedal, false);
+    this.releaseVoicesForMidi(midi, tauSec, false, stopTailSec);
   }
 
   /**
@@ -230,9 +277,9 @@ export class PianoAudioEngine {
     if (!this.ctx || !this.dryGain || !this.convolver) return;
     const now = this.ctx.currentTime;
     const when = Math.max(now + 0.002, startTime);
-    const releaseAt = when + Math.max(0.12, durationSec);
-    // Warm natural grand-piano decay tail (0.62s) prevents choppy/staccato feel during lyrical passages
-    const releaseSec = this.sustainPedal ? 0.95 : 0.62;
+    const releaseAt = when + Math.max(0.14, durationSec);
+    const { tauSec, stopTailSec } = computeReleaseTimeConstant(this.sustainPedal, true);
+    const regGain = computeRegisterGain(midi);
 
     const nearest = this.findNearestSample(midi);
     if (nearest) {
@@ -241,23 +288,23 @@ export class PianoAudioEngine {
       source.playbackRate.value = Math.pow(2, (midi - nearest.midi) / 12);
 
       const gain = this.ctx.createGain();
-      const peak = Math.max(0.15, Math.min(1, velocity)) * 0.92;
+      const peak = Math.min(1, Math.max(0.15, Math.min(1, velocity)) * 0.92 * regGain);
       gain.gain.setValueAtTime(0.0001, when);
-      gain.gain.linearRampToValueAtTime(peak, when + 0.004);
+      gain.gain.linearRampToValueAtTime(peak, when + 0.009);
       gain.gain.setValueAtTime(peak, releaseAt);
-      gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + releaseSec);
+      gain.gain.setTargetAtTime(0.0001, releaseAt, tauSec);
 
       source.connect(gain);
       gain.connect(this.dryGain);
       gain.connect(this.convolver);
 
       source.start(when);
-      source.stop(releaseAt + releaseSec + 0.04);
+      source.stop(releaseAt + stopTailSec);
 
       const voice: ActiveVoice = {
         startedAt: when,
         targetEndAt: releaseAt,
-        stop: (fade = 0.08, immediate = false) => {
+        stop: (fade = 0.06, immediate = false) => {
           const t = this.ctx?.currentTime ?? when;
           try {
             gain.gain.cancelScheduledValues(t);
@@ -267,8 +314,8 @@ export class PianoAudioEngine {
               source.stop(t + 0.005);
             } else {
               gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
-              gain.gain.exponentialRampToValueAtTime(0.0001, t + fade);
-              source.stop(t + fade + 0.02);
+              gain.gain.setTargetAtTime(0.0001, t, Math.max(0.02, fade));
+              source.stop(t + Math.max(0.12, fade * 4.5));
             }
           } catch {
             // Already stopped
@@ -388,16 +435,21 @@ export class PianoAudioEngine {
     this.sustainedMidis.clear();
     this.accompanimentVoices = [];
     for (const [midi] of this.activeVoices) {
-      this.releaseVoicesForMidi(midi, 0.08, true);
+      this.releaseVoicesForMidi(midi, 0.04, true, 0.18);
     }
   }
 
-  private releaseVoicesForMidi(midi: number, releaseSec: number, immediate = false): void {
+  private releaseVoicesForMidi(
+    midi: number,
+    tauSec: number,
+    immediate = false,
+    stopTailSec = 1.25,
+  ): void {
     const voices = this.activeVoices.get(midi);
     if (!voices || voices.length === 0) return;
     this.activeVoices.delete(midi);
     for (const v of voices) {
-      v.stop(releaseSec, immediate);
+      v.stop(tauSec, immediate, stopTailSec);
     }
   }
 
@@ -432,9 +484,9 @@ export class PianoAudioEngine {
     source.playbackRate.value = Math.pow(2, (targetMidi - sampleMidi) / 12);
 
     const gain = ctx.createGain();
-    const peak = Math.max(0.15, Math.min(1, velocity)) * 0.95;
+    const peak = Math.min(1, Math.max(0.15, Math.min(1, velocity)) * 0.94 * computeRegisterGain(targetMidi));
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(peak, now + 0.004);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.009);
 
     source.connect(gain);
     gain.connect(this.dryGain!);
@@ -443,11 +495,13 @@ export class PianoAudioEngine {
     source.start(now);
 
     let stopped = false;
-    const stop = (releaseSec = 0.75, immediate = false) => {
+    const stop = (tauSec = 0.28, immediate = false, stopTailSec = 1.25) => {
       if (stopped) return;
       stopped = true;
       const t = ctx.currentTime;
       const fadeStart = computeReleaseStartTime(t, targetEndAt, 0.22, immediate);
+      const safeTau = Math.max(0.02, tauSec);
+      const tail = immediate ? Math.max(0.12, safeTau * 4.5) : Math.max(stopTailSec, safeTau * 3.8);
       try {
         gain.gain.cancelScheduledValues(t);
         const current = Math.max(0.0001, gain.gain.value);
@@ -457,8 +511,8 @@ export class PianoAudioEngine {
         } else {
           gain.gain.setValueAtTime(current, t);
         }
-        gain.gain.exponentialRampToValueAtTime(0.0001, fadeStart + releaseSec);
-        source.stop(fadeStart + releaseSec + 0.04);
+        gain.gain.setTargetAtTime(0.0001, fadeStart, safeTau);
+        source.stop(fadeStart + tail);
       } catch {
         // Ignore already-stopped source
       }
@@ -507,18 +561,20 @@ export class PianoAudioEngine {
     osc2.start(now);
 
     let stopped = false;
-    const stop = (releaseSec = 0.65, immediate = false) => {
+    const stop = (tauSec = 0.28, immediate = false, stopTailSec = 1.25) => {
       if (stopped) return;
       stopped = true;
       const t = ctx.currentTime;
       const fadeStart = computeReleaseStartTime(t, targetEndAt, 0.22, immediate);
+      const safeTau = Math.max(0.02, tauSec);
+      const tail = immediate ? Math.max(0.12, safeTau * 4.5) : Math.max(stopTailSec, safeTau * 3.8);
       try {
         gain.gain.cancelScheduledValues(t);
         const current = Math.max(0.0001, gain.gain.value);
         gain.gain.setValueAtTime(current, fadeStart);
-        gain.gain.exponentialRampToValueAtTime(0.0001, fadeStart + releaseSec);
-        osc1.stop(fadeStart + releaseSec + 0.04);
-        osc2.stop(fadeStart + releaseSec + 0.04);
+        gain.gain.setTargetAtTime(0.0001, fadeStart, safeTau);
+        osc1.stop(fadeStart + tail);
+        osc2.stop(fadeStart + tail);
       } catch {
         // Ignore already-stopped oscillators
       }
@@ -536,8 +592,8 @@ export class PianoAudioEngine {
       for (let i = 0; i < length; i++) {
         const env = Math.pow(1 - i / length, decay);
         const white = (Math.random() * 2 - 1) * env;
-        // Gentle low-pass smoothing for warm wooden piano hall ambience
-        lp = lp * 0.72 + white * 0.28;
+        // Deep low-pass smoothing for velvety wooden recital-hall resonance
+        lp = lp * 0.8 + white * 0.2;
         data[i] = lp;
       }
     }

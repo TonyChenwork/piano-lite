@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { computeReleaseStartTime } from '../audioEngine';
-import { buildCasualFlow, buildCasualMelodyFlow } from '../casualFlow';
+import {
+  computeRegisterGain,
+  computeReleaseStartTime,
+  computeReleaseTimeConstant,
+} from '../audioEngine';
 import { buildInteractiveChordRoll, parseChordSymbol } from '../chords';
 import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImporter';
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
@@ -393,8 +396,8 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(parseChordSymbol('G/B')?.bass).toBe(47);
     expect(buildInteractiveChordRoll('Am').length).toBe(4);
 
-    // Default score style is compact (gapless card flow), and timeline playhead resolves smoothly
-    expect(DEFAULT_PREFS.scoreStyle).toBe('compact');
+    // Default score style is timeline, and playhead resolves smoothly across both text and MIDI songs
+    expect(DEFAULT_PREFS.scoreStyle).toBe('timeline');
     const odeTl = buildSongTimeline(ode);
     expect(odeTl.measureSpans.length).toBe(ode.measures.length);
     const midPos = resolvePlayheadPosition(odeTl.measureSpans, odeTl.measureSpans[0].endSec / 2);
@@ -426,42 +429,6 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
       expect(resolved?.measureIndex).toBe(a.measureIndex);
       expect(resolved?.leftPct).toBeCloseTo(Math.max(0.5, a.leftPct), 2);
     }
-    // Verify Touch Pianist casual flow eliminates long 4-13s dead-air gaps by integrating LH piano taps
-    const canon = BUILTIN_SONGS.find((s) => s.id === 'canon-variation')!;
-    const canonCasual = buildCasualFlow(canon, buildSongTimeline(canon));
-    let canonMaxGap = 0;
-    for (let i = 1; i < canonCasual.steps.length; i++) {
-      canonMaxGap = Math.max(canonMaxGap, canonCasual.steps[i].startSec - canonCasual.steps[i - 1].startSec);
-    }
-    expect(canonMaxGap).toBeLessThan(2.5);
-    expect(canonCasual.steps.some((st) => st.isAccompanimentOnly)).toBe(true);
-    expect(canonCasual.steps.some((st) => st.voices.length >= 2)).toBe(true);
-
-    const skyCasual = buildCasualFlow(sky, buildSongTimeline(sky));
-    let skyLongGaps = 0;
-    for (let i = 1; i < skyCasual.steps.length; i++) {
-      if (skyCasual.steps[i].startSec - skyCasual.steps[i - 1].startSec > 1.8) {
-        skyLongGaps += 1;
-      }
-    }
-    // Option 2 steady-pulse filler eliminates ALL >1.45-beat dead-air gaps across BOTH MIDI and text songs!
-    expect(skyLongGaps).toBe(0);
-    expect(skyCasual.steps.length).toBeGreaterThan(sky.playableSteps.length);
-
-    const odeCasual = buildCasualFlow(ode, odeTl);
-    let odeMaxGap = 0;
-    for (let i = 1; i < odeCasual.steps.length; i++) {
-      odeMaxGap = Math.max(odeMaxGap, odeCasual.steps[i].startSec - odeCasual.steps[i - 1].startSec);
-    }
-    expect(odeMaxGap).toBeLessThanOrEqual(odeTl.beatSecAt1x * 1.45);
-    expect(odeCasual.steps.some((st) => st.isAccompanimentOnly)).toBe(true);
-
-    // Verify Pure-Melody Sing-Along Flow (Option 1): 1-to-1 with melody notes, zero `•` interruptions, with simultaneous LH cushion
-    const skyMelodyFlow = buildCasualMelodyFlow(sky, buildSongTimeline(sky));
-    expect(skyMelodyFlow.steps.length).toBe(sky.playableSteps.length);
-    expect(skyMelodyFlow.steps.every((st) => !st.isAccompanimentOnly)).toBe(true);
-    expect(skyMelodyFlow.steps.some((st) => st.voices.some((v) => !v.isMelody))).toBe(true);
-
     // Verify default playMode is casual (随心), keyboard layout is simple7, realistic ±0.22s tail-snap release
     expect(DEFAULT_PREFS.playMode).toBe('casual');
     expect(DEFAULT_PREFS.keyboardLayout).toBe('simple7');
@@ -470,6 +437,13 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(computeReleaseStartTime(0.4, 1.7, 0.22)).toBeCloseTo(0.4, 4);
     expect(computeReleaseStartTime(1.55, 1.7, 0.22)).toBeCloseTo(1.7, 4);
     expect(computeReleaseStartTime(1.85, 1.7, 0.22)).toBeCloseTo(1.85, 4);
+
+    // Concert grand piano acoustic voicing: warm bass body, gentle treble taper, lush natural sustain tau
+    expect(computeRegisterGain(48)).toBeGreaterThan(1.05);
+    expect(computeRegisterGain(64)).toBeCloseTo(1, 4);
+    expect(computeRegisterGain(84)).toBeLessThan(0.9);
+    expect(computeReleaseTimeConstant(true, false).tauSec).toBeGreaterThanOrEqual(1.0);
+    expect(computeReleaseTimeConstant(false, false).tauSec).toBeLessThan(0.4);
 
     // Plan A single-needle gentle glide: never overshoots next note, soft emerald glow on beat
     const guided = new GuidedPlayheadController();

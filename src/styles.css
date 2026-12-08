@@ -614,48 +614,6 @@ body {
   box-shadow: 0 3px 10px rgba(50, 173, 230, 0.3);
 }
 
-/* Clean Gapless Card-Compact Score Layout (Default: scoreStyle = 'compact') */
-.measures-grid.is-card-compact .measure-box {
-  gap: 5px;
-  padding: 9px 11px;
-}
-
-.measures-grid.is-card-compact .note-token.compact-token {
-  min-width: 31px;
-  min-height: 38px;
-  font-size: 17px;
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(0, 0, 0, 0.045);
-}
-
-.measures-grid.is-card-compact .note-token.compact-token.is-acc-dot {
-  min-width: 22px;
-  min-height: 28px;
-  padding: 2px 4px;
-  font-size: 13px;
-  color: var(--text-tertiary);
-  background: rgba(0, 0, 0, 0.025);
-  border-color: rgba(0, 0, 0, 0.035);
-}
-
-.measures-grid.is-card-compact .note-token.compact-token.is-done {
-  background: transparent;
-  border-color: transparent;
-  color: var(--text-tertiary);
-}
-
-.measures-grid.is-card-compact .note-token.compact-token.is-current {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
-}
-
-.measures-grid.is-card-compact .note-token.compact-token.is-demo {
-  background: var(--demo);
-  border-color: var(--demo);
-  color: #ffffff;
-}
-
 /* ---------- Proportional Time-Grid Layout (Optional: scoreStyle = 'timeline') ---------- */
 .measures-grid.style-timeline {
   display: grid;
@@ -832,51 +790,6 @@ body {
   color: #ffffff;
   box-shadow: 0 3px 10px rgba(50, 173, 230, 0.28);
   z-index: 4;
-}
-
-/* Subtle dot pills for left-hand accompaniment taps in Casual (Touch Pianist) mode */
-.note-token.is-acc-dot {
-  color: var(--text-tertiary);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.note-token.timeline-pill.is-acc-dot {
-  min-width: 14px;
-  top: 11px;
-  bottom: 11px;
-  padding: 0;
-  border-radius: 999px;
-  background: rgba(142, 142, 147, 0.14);
-  border-color: rgba(142, 142, 147, 0.2);
-  box-shadow: none;
-}
-
-.note-token.compact-token.is-acc-dot {
-  min-width: 18px;
-  min-height: 28px;
-  padding: 2px 4px;
-  border-radius: 999px;
-  color: rgba(142, 142, 147, 0.72);
-}
-
-.note-token.is-acc-dot.is-done {
-  opacity: 0.42;
-}
-
-.note-token.is-acc-dot.is-current {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
-  box-shadow: 0 2px 8px var(--accent-glow);
-  opacity: 1;
-}
-
-.note-token.is-acc-dot.is-demo {
-  background: var(--demo);
-  border-color: var(--demo);
-  color: #ffffff;
-  opacity: 1;
 }
 
 .note-token-top {
@@ -2455,9 +2368,5 @@ body {
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 6px;
-  }
-  .score-switches-row {
-    flex-wrap: wrap;
-    gap: 5px;
   }
 }
