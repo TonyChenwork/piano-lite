@@ -67,6 +67,7 @@ export class PianoAudioEngine {
 
   private buffers = new Map<number, AudioBuffer>();
   private activeVoices = new Map<number, ActiveVoice[]>();
+  private accompanimentVoices: ActiveVoice[] = [];
   private sustainPedal = false;
   private sustainedMidis = new Set<number>();
   private state: AudioEngineState = 'idle';
@@ -216,9 +217,16 @@ export class PianoAudioEngine {
 
   /**
    * Sample-accurate scheduled playback on the hardware AudioContext clock.
-   * Used by HardwareScoreScheduler so demo playback never suffers setTimeout jitter.
+   * Pass `isAccompaniment = true` for interactive left-hand accompaniment so any unplayed
+   * future accompaniment notes are cleanly cancelled when the user hits the next melody key early!
    */
-  scheduleNote(midi: number, startTime: number, durationSec: number, velocity = 0.78): void {
+  scheduleNote(
+    midi: number,
+    startTime: number,
+    durationSec: number,
+    velocity = 0.78,
+    isAccompaniment = false,
+  ): void {
     if (!this.ctx || !this.dryGain || !this.convolver) return;
     const now = this.ctx.currentTime;
     const when = Math.max(now + 0.002, startTime);
@@ -249,13 +257,19 @@ export class PianoAudioEngine {
       const voice: ActiveVoice = {
         startedAt: when,
         targetEndAt: releaseAt,
-        stop: (fade = 0.08) => {
+        stop: (fade = 0.08, immediate = false) => {
           const t = this.ctx?.currentTime ?? when;
           try {
             gain.gain.cancelScheduledValues(t);
-            gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
-            gain.gain.exponentialRampToValueAtTime(0.0001, t + fade);
-            source.stop(t + fade + 0.02);
+            if (immediate && when > t + 0.004) {
+              // Has not started sounding yet — silence completely before it ever fires!
+              gain.gain.setValueAtTime(0.0001, t);
+              source.stop(t + 0.005);
+            } else {
+              gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+              gain.gain.exponentialRampToValueAtTime(0.0001, t + fade);
+              source.stop(t + fade + 0.02);
+            }
           } catch {
             // Already stopped
           }
@@ -264,12 +278,19 @@ export class PianoAudioEngine {
       const list = this.activeVoices.get(midi) ?? [];
       list.push(voice);
       this.activeVoices.set(midi, list);
+      if (isAccompaniment) {
+        this.accompanimentVoices.push(voice);
+      }
       source.onended = () => {
         const cur = this.activeVoices.get(midi);
         if (cur) {
           const idx = cur.indexOf(voice);
           if (idx >= 0) cur.splice(idx, 1);
           if (cur.length === 0) this.activeVoices.delete(midi);
+        }
+        if (isAccompaniment) {
+          const aIdx = this.accompanimentVoices.indexOf(voice);
+          if (aIdx >= 0) this.accompanimentVoices.splice(aIdx, 1);
         }
       };
       return;
@@ -293,6 +314,52 @@ export class PianoAudioEngine {
     gain.connect(this.convolver);
     osc.start(when);
     osc.stop(releaseAt + 0.28);
+
+    if (isAccompaniment) {
+      const voice: ActiveVoice = {
+        startedAt: when,
+        targetEndAt: releaseAt,
+        stop: (fade = 0.06, immediate = false) => {
+          const t = this.ctx?.currentTime ?? when;
+          try {
+            gain.gain.cancelScheduledValues(t);
+            if (immediate && when > t + 0.004) {
+              gain.gain.setValueAtTime(0.0001, t);
+              osc.stop(t + 0.005);
+            } else {
+              gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+              gain.gain.exponentialRampToValueAtTime(0.0001, t + fade);
+              osc.stop(t + fade + 0.02);
+            }
+          } catch {
+            // Already stopped
+          }
+        },
+      };
+      this.accompanimentVoices.push(voice);
+      osc.onended = () => {
+        const aIdx = this.accompanimentVoices.indexOf(voice);
+        if (aIdx >= 0) this.accompanimentVoices.splice(aIdx, 1);
+      };
+    }
+  }
+
+  /**
+   * Immediately cancels any future (not-yet-started) interactive accompaniment notes from previous steps
+   * so pressing ahead at your own pace NEVER causes delayed accompaniment streams to pile up & clash!
+   */
+  cancelPendingAccompaniment(): void {
+    if (!this.ctx || this.accompanimentVoices.length === 0) return;
+    const now = this.ctx.currentTime;
+    const remaining: ActiveVoice[] = [];
+    for (const v of this.accompanimentVoices) {
+      if (v.startedAt > now + 0.005) {
+        v.stop(0.02, true);
+      } else {
+        remaining.push(v);
+      }
+    }
+    this.accompanimentVoices = remaining;
   }
 
   /** Soft, refined wooden metronome click scheduled on the hardware AudioContext clock. */
@@ -319,6 +386,7 @@ export class PianoAudioEngine {
 
   stopAll(): void {
     this.sustainedMidis.clear();
+    this.accompanimentVoices = [];
     for (const [midi] of this.activeVoices) {
       this.releaseVoicesForMidi(midi, 0.08, true);
     }

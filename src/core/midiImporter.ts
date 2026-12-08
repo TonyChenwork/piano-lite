@@ -520,7 +520,9 @@ export function parseMidiArrayBuffer(
       }))
       .sort((a, b) => a.startSec - b.startSec);
 
-    // Auto-mark a ~50s high-density climax highlight window for long imported MIDI files (> 75s)
+    // Auto-mark a singable ~20-bar main melody highlight window for long MIDI files (> 75s):
+    // Aligns to 4-bar phrase boundaries and prefers comfortable vocal-like density (~4–9 notes/bar)
+    // rather than picking ultra-dense 16th/32nd-note virtuoso solos or sparse intros.
     const totalSongSec =
       playableSteps.length > 0
         ? (playableSteps[playableSteps.length - 1].exactStartSec ?? 0) +
@@ -529,15 +531,32 @@ export function parseMidiArrayBuffer(
     let hasHighlightVersion = false;
     if (totalSongSec > 75 && measures.length >= 24) {
       const windowBars = Math.min(20, Math.floor(measures.length * 0.45));
-      let bestStart = 0;
-      let bestDensity = -1;
-      for (let i = 0; i <= measures.length - windowBars; i++) {
-        let density = 0;
+      const minStart = measures.length >= 32 ? 4 : 0;
+      const maxStart = measures.length - windowBars;
+      let bestStart = minStart;
+      let bestScore = -Infinity;
+
+      for (let i = minStart; i <= maxStart; i += 4) {
+        let noteSum = 0;
+        let activeBars = 0;
         for (let j = i; j < i + windowBars; j++) {
-          density += measures[j].notes.length;
+          const cnt = measures[j].notes.length;
+          noteSum += cnt;
+          if (cnt >= 2) activeBars += 1;
         }
-        if (density > bestDensity) {
-          bestDensity = density;
+        const avgPerBar = noteSum / windowBars;
+        // Ideal singable comfort zone peaks around 6 notes/bar; penalize shred >10/bar & sparse <2.5/bar
+        const densityScore =
+          avgPerBar <= 6.5
+            ? avgPerBar * 2.2
+            : Math.max(-10, 6.5 * 2.2 - (avgPerBar - 6.5) * 1.9);
+        const continuityScore = (activeBars / windowBars) * 8;
+        // Gently favor the iconic first verse/chorus region (12%..50% into the song)
+        const relPos = i / measures.length;
+        const posBonus = relPos >= 0.08 && relPos <= 0.5 ? 4 : 0;
+        const score = densityScore + continuityScore + posBonus;
+        if (score > bestScore) {
+          bestScore = score;
           bestStart = i;
         }
       }
