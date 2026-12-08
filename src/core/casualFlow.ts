@@ -5,6 +5,7 @@ export interface CasualNoteVoice {
   midi: number;
   velocity: number;
   durationSec: number;
+  isMelody?: boolean;
 }
 
 export interface CasualTapStep {
@@ -123,6 +124,7 @@ export function buildCasualFlow(song: Song, timeline: SongTimeline): CasualFlow 
           midi: v.midi,
           velocity: v.velocity,
           durationSec: Math.max(0.12, v.durationSec),
+          isMelody: v.isMelody,
         });
       }
     }
@@ -172,6 +174,99 @@ export function buildCasualFlow(song: Song, timeline: SongTimeline): CasualFlow 
         cur.widthPct = Math.max(3.4, Math.min(idealPct, available));
       }
     }
+  }
+
+  const anchors: NoteAnchor[] = steps.map((s) => ({
+    stepIndex: s.stepIndex,
+    measureIndex: s.measureIndex,
+    leftPct: s.leftPct,
+    startSec: s.startSec,
+    durationSec: s.durationSec,
+  }));
+
+  const last = steps[steps.length - 1];
+  const totalDurationSec = last ? last.startSec + last.durationSec : timeline.totalDurationSec;
+
+  return { steps, byMeasure, anchors, totalDurationSec };
+}
+
+/**
+ * Pure Melody Sing-Along Flow (Option 1) for Casual (随心) Mode:
+ * - Strictly 1 tap = 1 right-hand melody note (ZERO accompaniment-only `•` interruptions, ZERO rests).
+ * - Every tap instantaneously blooms with any left-hand piano harmony occurring right at that moment
+ *   (zero delayed runaway notes when the player pauses or slows down).
+ * - Lets beginners play completely at their own internal singing rhythm with zero blank-space anxiety.
+ */
+export function buildCasualMelodyFlow(song: Song, timeline: SongTimeline): CasualFlow {
+  const anchorByStep = new Map<number, NoteAnchor>();
+  for (const a of timeline.noteAnchors) {
+    anchorByStep.set(a.stepIndex, a);
+  }
+
+  const steps: CasualTapStep[] = [];
+  const byMeasure = new Map<number, CasualTapStep[]>();
+  const usedAccIdx = new Set<number>();
+
+  for (let i = 0; i < timeline.events.length; i++) {
+    const ev = timeline.events[i];
+    const scoreNote = song.playableSteps[ev.stepIndex];
+    const anchor = anchorByStep.get(ev.stepIndex);
+    const prevStart = i > 0 ? timeline.events[i - 1].startSec : -Infinity;
+    const isPhraseStart = i === 0 || ev.startSec - prevStart > 0.55;
+
+    const voiceByMidi = new Map<number, CasualNoteVoice>();
+
+    // 1. Primary singing melody voices (always bright & expressive on top)
+    for (const midi of ev.midis) {
+      voiceByMidi.set(midi, {
+        midi,
+        velocity: 0.88,
+        durationSec: Math.max(0.24, ev.durationSec),
+        isMelody: true,
+      });
+    }
+
+    // 2. Instantaneous left-hand harmonic cushion (zero delayed runaway notes)
+    const lookBack = isPhraseStart ? 0.22 : 0.085;
+    const lookAhead = 0.075;
+    for (let aIdx = 0; aIdx < timeline.accompanimentEvents.length; aIdx++) {
+      const acc = timeline.accompanimentEvents[aIdx];
+      if (acc.startSec < ev.startSec - lookBack) continue;
+      if (acc.startSec > ev.startSec + lookAhead) break;
+      if (usedAccIdx.has(aIdx)) continue;
+      usedAccIdx.add(aIdx);
+      for (const midi of acc.midis) {
+        if (!voiceByMidi.has(midi)) {
+          voiceByMidi.set(midi, {
+            midi,
+            velocity: Math.min(0.46, Math.max(0.26, acc.velocity)),
+            durationSec: Math.max(0.55, acc.durationSec),
+            isMelody: false,
+          });
+        }
+      }
+    }
+
+    const voices = [...voiceByMidi.values()];
+    const measureIndex = anchor?.measureIndex ?? 0;
+    const leftPct = anchor?.leftPct ?? 0;
+
+    const step: CasualTapStep = {
+      stepIndex: i,
+      startSec: ev.startSec,
+      durationSec: Math.max(0.24, ev.durationSec),
+      measureIndex,
+      leftPct,
+      widthPct: 8,
+      isAccompanimentOnly: false,
+      melodyNote: scoreNote,
+      voices,
+    };
+
+    steps.push(step);
+    const list = byMeasure.get(measureIndex) ?? [];
+    list.push(step);
+    byMeasure.set(measureIndex, list);
   }
 
   const anchors: NoteAnchor[] = steps.map((s) => ({

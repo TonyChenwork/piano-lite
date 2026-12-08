@@ -1,5 +1,5 @@
 import { PianoAudioEngine, type AudioEngineState } from './core/audioEngine';
-import { buildCasualFlow, type CasualFlow, type CasualTapStep } from './core/casualFlow';
+import { buildCasualMelodyFlow, type CasualFlow, type CasualTapStep } from './core/casualFlow';
 import { buildInteractiveChordRoll } from './core/chords';
 import { parseMidiArrayBuffer, type MidiImportResult } from './core/midiImporter';
 import {
@@ -128,7 +128,7 @@ export class PianoLiteApp {
     this.masterSong = this.findSongById(this.prefs.selectedSongId) ?? BUILTIN_SONGS[0];
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
-    this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
+    this.currentCasualFlow = buildCasualMelodyFlow(this.currentSong, this.currentTimeline);
     this.keyboardWindow = this.buildWindowForCurrentSong();
 
     this.audio = new PianoAudioEngine((state) => {
@@ -320,7 +320,7 @@ export class PianoLiteApp {
         const speed = Math.max(0.25, this.prefs.tempoMultiplier);
         const voicesToPlay = this.prefs.accompanimentEnabled
           ? tap.voices
-          : tap.voices.filter((_v, idx) => idx === 0 || !tap.isAccompanimentOnly);
+          : tap.voices.filter((v) => v.isMelody);
         const activeVoices = voicesToPlay.length > 0 ? voicesToPlay : tap.voices;
         soundMidis = activeVoices.map((v) => v.midi);
         visualKeyMidis = isVirtual ? [] : [sessionKey];
@@ -642,7 +642,7 @@ export class PianoLiteApp {
 
   private refreshCurrentTimeline(): void {
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
-    this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
+    this.currentCasualFlow = buildCasualMelodyFlow(this.currentSong, this.currentTimeline);
   }
 
   private stopGuidedPlayheadGlide(): void {
@@ -661,12 +661,16 @@ export class PianoLiteApp {
     this.playheadMeasureIdx = -1;
   }
 
+  private usesTimelinePlayhead(): boolean {
+    return this.prefs.scoreStyle === 'timeline' && this.prefs.playMode !== 'casual';
+  }
+
   private mountPlayhead(
     measureIndex: number,
     leftPct: number,
     mode: 'guided' | 'onbeat' | 'demo',
   ): void {
-    if (this.prefs.scoreStyle !== 'timeline') {
+    if (!this.usesTimelinePlayhead()) {
       this.clearPlayhead();
       return;
     }
@@ -695,7 +699,7 @@ export class PianoLiteApp {
   }
 
   private renderPlayheadAtTime(songTimeSec: number, mode: 'guided' | 'onbeat' | 'demo'): void {
-    if (this.prefs.scoreStyle !== 'timeline') {
+    if (!this.usesTimelinePlayhead()) {
       this.clearPlayhead();
       return;
     }
@@ -705,7 +709,7 @@ export class PianoLiteApp {
   }
 
   private renderGuidedPlayheadSnapshot(snap: GuidedPlayheadSnapshot): void {
-    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
+    if (!this.usesTimelinePlayhead() || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -714,7 +718,7 @@ export class PianoLiteApp {
 
   private snapPlayheadToGuidedStep(): void {
     this.stopGuidedPlayheadGlide();
-    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
+    if (!this.usesTimelinePlayhead() || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -742,7 +746,7 @@ export class PianoLiteApp {
    * toward the next target note's left edge, then stops quietly there waiting (never overshoots or rushes).
    */
   private startGuidedPlayheadGlide(fromStepIdx: number, toStepIdx: number): void {
-    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
+    if (!this.usesTimelinePlayhead() || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -768,7 +772,7 @@ export class PianoLiteApp {
         if (
           this.demoState !== 'idle' ||
           this.completed ||
-          this.prefs.scoreStyle !== 'timeline' ||
+          !this.usesTimelinePlayhead() ||
           !this.isStepMode()
         ) {
           this.guidedGlideRafId = null;
@@ -1363,7 +1367,7 @@ export class PianoLiteApp {
             <div class="score-tip">
               ${
                 this.prefs.playMode === 'casual'
-                  ? `<span class="casual-mode-pill" title="当前为随心体验模式：按任意键都会顺谱奏出正确音符，想练习找键可切「跟弹」">随心 · 按任意键顺谱演奏</span>`
+                  ? `<span class="casual-mode-pill" title="当前为随心跟唱模式：无空格、无伴奏打断，按任意键顺着主旋律弹奏，左手和弦自动托底">随心 · 零空格按旋律弹奏</span>`
                   : ''
               }
               <span class="score-tip-text">${this.escapeHtml(
@@ -1409,7 +1413,11 @@ export class PianoLiteApp {
               : ''
           }
           <div class="score-scroll">
-            <div class="measures-grid style-${this.prefs.scoreStyle}" data-role="measures-grid">
+            <div class="measures-grid ${
+              this.prefs.playMode === 'casual'
+                ? 'style-compact is-casual-melody'
+                : `style-${this.prefs.scoreStyle}`
+            }" data-role="measures-grid">
               ${this.renderMeasuresHTML()}
             </div>
           </div>
@@ -1575,83 +1583,24 @@ export class PianoLiteApp {
   }
 
   private renderCasualMeasuresHTML(): string {
-    const defaultBeats = parseTimeSignatureBeats(this.currentSong.timeSignature);
-
-    if (this.prefs.scoreStyle === 'compact') {
-      return this.currentSong.measures
-        .map((measure) => {
-          const steps = this.currentCasualFlow.byMeasure.get(measure.index) ?? [];
-          const notesHtml = steps.map((tap) => this.renderCasualCompactTokenHTML(tap)).join('');
-          return `<div class="measure-box" data-measure="${measure.index}">${notesHtml}</div>`;
-        })
-        .join('');
-    }
-
+    // Pure Melody Sing-Along Flow: gapless compact phrase boxes, ZERO empty measures, ZERO rests, ZERO `•` dots
     return this.currentSong.measures
       .map((measure) => {
-        const totalBeats = Math.max(1, measure.totalBeats ?? defaultBeats);
         const steps = this.currentCasualFlow.byMeasure.get(measure.index) ?? [];
-        const notesHtml = steps.map((tap) => this.renderCasualTimelineTokenHTML(tap)).join('');
-        const compactBarW = Math.round(Math.max(totalBeats * 62, steps.length * 22 + 16));
-
-        return `
-          <div class="measure-box" data-measure="${measure.index}" style="--beats:${totalBeats}; --compact-bar-w:${compactBarW}px;">
-            <div class="measure-track">
-              <span class="measure-bar-num">${measure.index + 1}</span>
-              ${notesHtml}
-            </div>
-          </div>
-        `;
+        if (steps.length === 0) return '';
+        const notesHtml = steps.map((tap) => this.renderCasualCompactTokenHTML(tap)).join('');
+        return `<div class="measure-box" data-measure="${measure.index}">${notesHtml}</div>`;
       })
       .join('');
   }
 
   private renderCasualCompactTokenHTML(tap: CasualTapStep): string {
-    if (tap.isAccompanimentOnly || !tap.melodyNote) {
-      return `<span class="note-token compact-token is-acc-dot" data-step="${tap.stepIndex}" title="左手伴奏节拍">•</span>`;
-    }
     const note = tap.melodyNote;
-    const beams: 0 | 1 | 2 = note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
-    const dotted =
-      Math.abs(note.duration - 1.5) < 0.02 ||
-      Math.abs(note.duration - 0.75) < 0.02 ||
-      Math.abs(note.duration - 0.375) < 0.02;
+    if (!note) return '';
     const inner = note.midis
-      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
+      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams: 0, dotted: false }))
       .join('');
     return `<span class="note-token compact-token" data-step="${tap.stepIndex}"><span class="note-token-top">${inner}</span></span>`;
-  }
-
-  private renderCasualTimelineTokenHTML(tap: CasualTapStep): string {
-    if (tap.isAccompanimentOnly || !tap.melodyNote) {
-      return `
-        <span
-          class="note-token timeline-pill is-acc-dot"
-          data-step="${tap.stepIndex}"
-          style="left:${tap.leftPct.toFixed(2)}%; width:${tap.widthPct.toFixed(2)}%;"
-          title="左手伴奏节拍"
-        >•</span>
-      `;
-    }
-    const note = tap.melodyNote;
-    const beams: 0 | 1 | 2 = note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
-    const dotted =
-      Math.abs(note.duration - 1.5) < 0.02 ||
-      Math.abs(note.duration - 0.75) < 0.02 ||
-      Math.abs(note.duration - 0.375) < 0.02;
-    const inner = note.midis
-      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
-      .join('');
-    const isLong = tap.widthPct >= 16;
-    return `
-      <span
-        class="note-token timeline-pill ${isLong ? 'is-long' : ''}"
-        data-step="${tap.stepIndex}"
-        style="left:${tap.leftPct.toFixed(2)}%; width:${tap.widthPct.toFixed(2)}%;"
-      >
-        <span class="note-token-top">${inner}</span>
-      </span>
-    `;
   }
 
   private renderPianoKeysHTML(): string {

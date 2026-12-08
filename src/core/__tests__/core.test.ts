@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { computeReleaseStartTime } from '../audioEngine';
-import { buildCasualFlow } from '../casualFlow';
+import { buildCasualFlow, buildCasualMelodyFlow } from '../casualFlow';
 import { buildInteractiveChordRoll, parseChordSymbol } from '../chords';
 import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImporter';
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
@@ -447,6 +447,12 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     // Previously 17 long >1.8s gaps in RH-only melody; Touch Pianist LH integration reduces it drastically
     expect(skyLongGaps).toBeLessThanOrEqual(4);
     expect(skyCasual.steps.length).toBeGreaterThan(sky.playableSteps.length);
+
+    // Verify Pure-Melody Sing-Along Flow (Option 1): 1-to-1 with melody notes, zero `•` interruptions, with simultaneous LH cushion
+    const skyMelodyFlow = buildCasualMelodyFlow(sky, buildSongTimeline(sky));
+    expect(skyMelodyFlow.steps.length).toBe(sky.playableSteps.length);
+    expect(skyMelodyFlow.steps.every((st) => !st.isAccompanimentOnly)).toBe(true);
+    expect(skyMelodyFlow.steps.some((st) => st.voices.some((v) => !v.isMelody))).toBe(true);
 
     // Verify default playMode is casual (随心), keyboard layout is simple7, realistic ±0.22s tail-snap release
     expect(DEFAULT_PREFS.playMode).toBe('casual');

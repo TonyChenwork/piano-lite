@@ -614,6 +614,38 @@ body {
   box-shadow: 0 3px 10px rgba(50, 173, 230, 0.3);
 }
 
+/* Casual Pure-Melody Sing-Along Flow: gapless, airy, zero empty-space anxiety */
+.measures-grid.is-casual-melody .measure-box {
+  gap: 5px;
+  padding: 9px 11px;
+}
+
+.measures-grid.is-casual-melody .note-token.compact-token {
+  min-width: 31px;
+  min-height: 38px;
+  font-size: 17px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(0, 0, 0, 0.045);
+}
+
+.measures-grid.is-casual-melody .note-token.compact-token.is-done {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-tertiary);
+}
+
+.measures-grid.is-casual-melody .note-token.compact-token.is-current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.measures-grid.is-casual-melody .note-token.compact-token.is-demo {
+  background: var(--demo);
+  border-color: var(--demo);
+  color: #ffffff;
+}
+
 /* ---------- Proportional Time-Grid Layout (Optional: scoreStyle = 'timeline') ---------- */
 .measures-grid.style-timeline {
   display: grid;
