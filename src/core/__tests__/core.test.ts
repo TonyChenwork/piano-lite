@@ -23,11 +23,6 @@ import {
 } from '../scoreParser';
 import { BUILTIN_SONGS } from '../songs';
 import { renderJianpuHTML } from '../../ui/jianpuRender';
-import {
-  buildWaterfallBars,
-  computeWaterfallColumn,
-  foldMidiIntoWindow,
-} from '../../ui/waterfallCanvas';
 
 describe('notes & zero-scroll auto-window framing', () => {
   it('converts Jianpu degrees and MIDI pitches accurately', () => {
@@ -398,8 +393,8 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(parseChordSymbol('G/B')?.bass).toBe(47);
     expect(buildInteractiveChordRoll('Am').length).toBe(4);
 
-    // Default score style is waterfall, and playhead resolves smoothly across both text and MIDI songs
-    expect(DEFAULT_PREFS.scoreStyle).toBe('waterfall');
+    // Default score style is timeline, and playhead resolves smoothly across both text and MIDI songs
+    expect(DEFAULT_PREFS.scoreStyle).toBe('timeline');
     const odeTl = buildSongTimeline(ode);
     expect(odeTl.measureSpans.length).toBe(ode.measures.length);
     const midPos = resolvePlayheadPosition(odeTl.measureSpans, odeTl.measureSpans[0].endSec / 2);
@@ -453,10 +448,9 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(skyLongGaps).toBeLessThanOrEqual(4);
     expect(skyCasual.steps.length).toBeGreaterThan(sky.playableSteps.length);
 
-    // Verify default playMode is casual (随心), keyboard layout is simple7, scoreStyle is waterfall
+    // Verify default playMode is casual (随心), keyboard layout is simple7, realistic ±0.22s tail-snap release
     expect(DEFAULT_PREFS.playMode).toBe('casual');
     expect(DEFAULT_PREFS.keyboardLayout).toBe('simple7');
-    expect(DEFAULT_PREFS.scoreStyle).toBe('waterfall');
 
     // Tail Snap Window (±0.22s): genuine short tap stays short; release within final 0.22s smoothly snaps to targetEnd
     expect(computeReleaseStartTime(0.4, 1.7, 0.22)).toBeCloseTo(0.4, 4);
@@ -530,65 +524,5 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     } finally {
       (globalThis as unknown as { window: unknown }).window = origWindow;
     }
-  });
-});
-
-describe('waterfallCanvas — column geometry, bass folding & bar builder', () => {
-  it('aligns simple7 and standard 15-key columns pixel-for-pixel with piano-surface', () => {
-    const win = computeKeyboardWindow(60, 84, 15); // C4..C6
-    const width = 730;
-
-    // simple7: 7 keys with 5px gaps -> keyWidth = (730 - 30) / 7 = 100
-    const sC4 = computeWaterfallColumn(60, 'simple7', win, width);
-    const sC5 = computeWaterfallColumn(72, 'simple7', win, width);
-    const sB4 = computeWaterfallColumn(71, 'simple7', win, width);
-    expect(sC4.x).toBeCloseTo(0, 4);
-    expect(sC4.width).toBeCloseTo(100, 4);
-    expect(sC5.x).toBeCloseTo(sC4.x, 4); // octave folds to degree 1 column
-    expect(sB4.x + sB4.width).toBeCloseTo(width, 4);
-
-    // standard 15-key: 15 white keys with 2px gaps -> keyW = (778 - 28) / 15 = 50
-    const stdW = 778;
-    const c4 = computeWaterfallColumn(60, 'standard', win, stdW);
-    const cs4 = computeWaterfallColumn(61, 'standard', win, stdW);
-    const c6 = computeWaterfallColumn(84, 'standard', win, stdW);
-    expect(c4.x).toBeCloseTo(0, 4);
-    expect(c4.width).toBeCloseTo(50, 4);
-    expect(c4.isBlack).toBe(false);
-    expect(cs4.isBlack).toBe(true);
-    expect(cs4.x).toBeGreaterThan(c4.x + c4.width * 0.5);
-    expect(c6.x + c6.width).toBeCloseTo(stdW, 4);
-
-    // Out-of-window bass accompaniment (C2 = 36) folds cleanly into visible C4 (60)
-    expect(foldMidiIntoWindow(36, win)).toBe(60);
-    const bassCol = computeWaterfallColumn(36, 'standard', win, stdW);
-    expect(bassCol.x).toBeCloseTo(c4.x, 4);
-  });
-
-  it('builds melody and accompaniment waterfall bars cleanly across casual and guided modes', () => {
-    const canon = BUILTIN_SONGS.find((s) => s.id === 'canon-variation')!;
-    const tl = buildSongTimeline(canon);
-    const casual = buildCasualFlow(canon, tl);
-
-    const casualBars = buildWaterfallBars({
-      playMode: 'casual',
-      timeline: tl,
-      casualFlow: casual,
-      accompanimentEnabled: true,
-    });
-    expect(casualBars.some((b) => b.isMelody)).toBe(true);
-    expect(casualBars.some((b) => !b.isMelody)).toBe(true);
-    expect(casualBars.every((b) => b.stepIndex >= 0)).toBe(true);
-
-    const guidedBars = buildWaterfallBars({
-      playMode: 'guided',
-      timeline: tl,
-      casualFlow: casual,
-      accompanimentEnabled: true,
-    });
-    expect(guidedBars.filter((b) => b.isMelody).length).toBeGreaterThanOrEqual(
-      canon.playableSteps.length,
-    );
-    expect(guidedBars.some((b) => !b.isMelody && b.stepIndex === -1)).toBe(true);
   });
 });

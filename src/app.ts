@@ -54,11 +54,6 @@ import {
 } from './core/storage';
 import { ICONS } from './ui/icons';
 import { renderJianpuHTML } from './ui/jianpuRender';
-import {
-  buildWaterfallBars,
-  PianoWaterfallRenderer,
-  type WaterfallBarItem,
-} from './ui/waterfallCanvas';
 
 type ActiveModal = null | 'songs' | 'import' | 'settings' | 'help';
 
@@ -99,9 +94,6 @@ export class PianoLiteApp {
   private playheadEl: HTMLElement | null = null;
   private playheadMeasureIdx = -1;
   private guidedGlideRafId: number | null = null;
-  private waterfallRenderer: PianoWaterfallRenderer | null = null;
-  private waterfallBars: WaterfallBarItem[] = [];
-  private lastWaterfallTimeSec = 0;
 
   // Tap Tempo calibration
   private tapMeter = new TapTempoMeter();
@@ -558,13 +550,9 @@ export class PianoLiteApp {
     } else {
       // In Free mode, also highlight the chosen starting spot so clicking 示范 plays from here
       if (targetAnchor) {
-        if (this.prefs.scoreStyle === 'waterfall') {
-          this.renderWaterfallAtTime(targetAnchor.startSec, 'guided');
-        } else {
-          this.mountPlayhead(targetAnchor.measureIndex, targetAnchor.leftPct, 'guided');
-          const el = this.stepElements.get(clampedIdx);
-          if (el) this.scrollTokenIntoScoreView(el);
-        }
+        this.mountPlayhead(targetAnchor.measureIndex, targetAnchor.leftPct, 'guided');
+        const el = this.stepElements.get(clampedIdx);
+        if (el) this.scrollTokenIntoScoreView(el);
       }
       this.showToast(`已定位到第 ${clampedIdx + 1} 个音符，点「示范」可从此处起播`);
     }
@@ -655,40 +643,6 @@ export class PianoLiteApp {
   private refreshCurrentTimeline(): void {
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
     this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
-    this.rebuildWaterfallBars();
-  }
-
-  private rebuildWaterfallBars(): void {
-    this.waterfallBars = buildWaterfallBars({
-      playMode: this.prefs.playMode,
-      timeline: this.currentTimeline,
-      casualFlow: this.currentCasualFlow,
-      accompanimentEnabled: this.prefs.accompanimentEnabled,
-    });
-  }
-
-  private supportsPlayhead(): boolean {
-    return this.prefs.scoreStyle === 'timeline' || this.prefs.scoreStyle === 'waterfall';
-  }
-
-  private renderWaterfallAtTime(songTimeSec: number, mode: 'guided' | 'onbeat' | 'demo'): void {
-    if (this.prefs.scoreStyle !== 'waterfall' || !this.waterfallRenderer) return;
-    this.lastWaterfallTimeSec = songTimeSec;
-    this.waterfallRenderer.renderFrame({
-      playheadSec: songTimeSec,
-      speed: this.prefs.tempoMultiplier,
-      activeStepIndex: this.currentStepIndex,
-      completed: this.completed,
-      isStepMode: this.isStepMode(),
-      onBeat: mode === 'onbeat',
-      demoMode: mode === 'demo',
-      beatSecAt1x: this.currentTimeline.beatSecAt1x,
-      beatsPerBar: this.currentTimeline.beatsPerBar,
-      bars: this.waterfallBars,
-      layout: this.prefs.keyboardLayout,
-      keyboardWindow: this.keyboardWindow,
-      labelMode: this.prefs.labelMode,
-    });
   }
 
   private stopGuidedPlayheadGlide(): void {
@@ -741,10 +695,6 @@ export class PianoLiteApp {
   }
 
   private renderPlayheadAtTime(songTimeSec: number, mode: 'guided' | 'onbeat' | 'demo'): void {
-    if (this.prefs.scoreStyle === 'waterfall') {
-      this.renderWaterfallAtTime(songTimeSec, mode);
-      return;
-    }
     if (this.prefs.scoreStyle !== 'timeline') {
       this.clearPlayhead();
       return;
@@ -755,7 +705,7 @@ export class PianoLiteApp {
   }
 
   private renderGuidedPlayheadSnapshot(snap: GuidedPlayheadSnapshot): void {
-    if (!this.supportsPlayhead() || !this.isStepMode()) {
+    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -764,17 +714,13 @@ export class PianoLiteApp {
 
   private snapPlayheadToGuidedStep(): void {
     this.stopGuidedPlayheadGlide();
-    if (!this.supportsPlayhead() || !this.isStepMode()) {
+    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
     const anchors = this.getActiveAnchors();
     if (anchors.length === 0) {
-      if (this.prefs.scoreStyle === 'waterfall') {
-        this.renderWaterfallAtTime(0, 'guided');
-      } else {
-        this.clearPlayhead();
-      }
+      this.clearPlayhead();
       return;
     }
     const totalDur =
@@ -784,23 +730,19 @@ export class PianoLiteApp {
     const curTime = this.completed ? totalDur : (anchors[this.currentStepIndex]?.startSec ?? 0);
     const snap = this.guidedPlayhead.reset(curTime, performance.now());
     if (this.completed) {
-      if (this.prefs.scoreStyle === 'waterfall') {
-        this.renderWaterfallAtTime(totalDur, 'onbeat');
-      } else {
-        const last = anchors[anchors.length - 1];
-        this.mountPlayhead(last.measureIndex, Math.min(99.5, last.leftPct + 10), 'onbeat');
-      }
+      const last = anchors[anchors.length - 1];
+      this.mountPlayhead(last.measureIndex, Math.min(99.5, last.leftPct + 10), 'onbeat');
       return;
     }
     this.renderGuidedPlayheadSnapshot(snap);
   }
 
   /**
-   * Plan A: Glides a single ultra-thin hairline (or gentle waterfall playhead) smoothly at real song speed
-   * from the just-pressed note toward the next target note, then waits quietly there without rushing.
+   * Plan A: Glides a single ultra-thin hairline smoothly at real song speed from the just-pressed note
+   * toward the next target note's left edge, then stops quietly there waiting (never overshoots or rushes).
    */
   private startGuidedPlayheadGlide(fromStepIdx: number, toStepIdx: number): void {
-    if (!this.supportsPlayhead() || !this.isStepMode()) {
+    if (this.prefs.scoreStyle !== 'timeline' || !this.isStepMode()) {
       this.clearPlayhead();
       return;
     }
@@ -826,7 +768,7 @@ export class PianoLiteApp {
         if (
           this.demoState !== 'idle' ||
           this.completed ||
-          !this.supportsPlayhead() ||
+          this.prefs.scoreStyle !== 'timeline' ||
           !this.isStepMode()
         ) {
           this.guidedGlideRafId = null;
@@ -848,9 +790,6 @@ export class PianoLiteApp {
     if (songTimeAt1x === null) {
       if (this.isStepMode()) {
         this.snapPlayheadToGuidedStep();
-      } else if (this.prefs.scoreStyle === 'waterfall') {
-        const anchorSec = this.getActiveAnchors()[this.currentStepIndex]?.startSec ?? 0;
-        this.renderWaterfallAtTime(anchorSec, 'guided');
       } else {
         this.clearPlayhead();
       }
@@ -943,11 +882,6 @@ export class PianoLiteApp {
       void this.startDemo({ startFromSec: this.scheduler.getCurrentSongTimeSec() });
     } else if (this.demoState === 'paused') {
       this.scheduler.setSpeed(this.prefs.tempoMultiplier);
-      if (this.prefs.scoreStyle === 'waterfall') {
-        this.renderWaterfallAtTime(this.scheduler.getCurrentSongTimeSec(), 'demo');
-      }
-    } else if (this.prefs.scoreStyle === 'waterfall') {
-      this.renderWaterfallAtTime(this.lastWaterfallTimeSec, 'guided');
     }
   }
 
@@ -959,11 +893,6 @@ export class PianoLiteApp {
       void this.startDemo({ startFromSec: this.scheduler.getCurrentSongTimeSec() });
     } else if (this.demoState === 'paused') {
       this.scheduler.setSpeed(this.prefs.tempoMultiplier);
-      if (this.prefs.scoreStyle === 'waterfall') {
-        this.renderWaterfallAtTime(this.scheduler.getCurrentSongTimeSec(), 'demo');
-      }
-    } else if (this.prefs.scoreStyle === 'waterfall') {
-      this.renderWaterfallAtTime(this.lastWaterfallTimeSec, 'guided');
     }
   }
 
@@ -1220,11 +1149,6 @@ export class PianoLiteApp {
       void this.startDemo({ startFromSec: this.scheduler.getCurrentSongTimeSec() });
     } else if (this.demoState === 'paused') {
       this.scheduler.setSpeed(this.prefs.tempoMultiplier);
-      if (this.prefs.scoreStyle === 'waterfall') {
-        this.renderWaterfallAtTime(this.scheduler.getCurrentSongTimeSec(), 'demo');
-      }
-    } else if (this.prefs.scoreStyle === 'waterfall') {
-      this.renderWaterfallAtTime(this.lastWaterfallTimeSec, 'guided');
     }
   }
 
@@ -1361,11 +1285,6 @@ export class PianoLiteApp {
 
   private render(): void {
     this.clearPlayhead();
-    if (this.waterfallRenderer) {
-      this.waterfallRenderer.destroy();
-      this.waterfallRenderer = null;
-    }
-    this.rebuildWaterfallBars();
     this.keyElements.clear();
     this.stepElements.clear();
     this.measureElements.clear();
@@ -1439,7 +1358,7 @@ export class PianoLiteApp {
       </header>
 
       <main class="workspace">
-        <section class="score-card ${this.prefs.scoreStyle === 'waterfall' ? 'is-waterfall' : ''}" aria-label="简谱区">
+        <section class="score-card" aria-label="简谱区">
           <div class="score-header">
             <div class="score-tip">
               ${
@@ -1455,20 +1374,6 @@ export class PianoLiteApp {
             </div>
             <div class="score-meta-right">
               <div class="score-switches-row">
-                <div class="score-segmented" role="group" aria-label="乐谱样式" title="切换瀑布流、时间格或极简乐谱">
-                  <button
-                    class="score-seg-btn ${this.prefs.scoreStyle === 'waterfall' ? 'active' : ''}"
-                    data-score-style="waterfall"
-                  >瀑布流</button>
-                  <button
-                    class="score-seg-btn ${this.prefs.scoreStyle === 'timeline' ? 'active' : ''}"
-                    data-score-style="timeline"
-                  >时间格</button>
-                  <button
-                    class="score-seg-btn ${this.prefs.scoreStyle === 'compact' ? 'active' : ''}"
-                    data-score-style="compact"
-                  >极简</button>
-                </div>
                 <div class="score-segmented" role="group" aria-label="键盘模式" title="切换简易 1–7 单排大键或标准 15 键">
                   <button
                     class="score-seg-btn ${this.prefs.keyboardLayout === 'simple7' ? 'active' : ''}"
@@ -1503,17 +1408,11 @@ export class PianoLiteApp {
               ? `<div class="progress-track"><div class="progress-fill" data-role="progress-fill" style="width:${progressPct.toFixed(1)}%"></div></div>`
               : ''
           }
-          ${
-            this.prefs.scoreStyle === 'waterfall'
-              ? `<div class="waterfall-stage" data-role="waterfall-stage" title="点击任意下落音条可从该处起播">
-                   <canvas class="waterfall-canvas" data-role="waterfall-canvas"></canvas>
-                 </div>`
-              : `<div class="score-scroll">
-                   <div class="measures-grid style-${this.prefs.scoreStyle}" data-role="measures-grid">
-                     ${this.renderMeasuresHTML()}
-                   </div>
-                 </div>`
-          }
+          <div class="score-scroll">
+            <div class="measures-grid style-${this.prefs.scoreStyle}" data-role="measures-grid">
+              ${this.renderMeasuresHTML()}
+            </div>
+          </div>
         </section>
 
         <section class="piano-tray" aria-label="钢琴键盘">
@@ -1545,9 +1444,6 @@ export class PianoLiteApp {
       if (this.completed) {
         this.renderCompletionBanner();
       }
-    } else if (this.prefs.scoreStyle === 'waterfall' && this.demoState === 'idle') {
-      const anchorSec = this.getActiveAnchors()[this.currentStepIndex]?.startSec ?? 0;
-      this.renderWaterfallAtTime(anchorSec, 'guided');
     }
     if (this.demoState !== 'idle') {
       this.renderPlayheadAtTime(this.scheduler.getCurrentSongTimeSec(), 'demo');
@@ -2193,12 +2089,12 @@ export class PianoLiteApp {
               <div class="setting-row">
                 <div>
                   <div class="setting-label">乐谱样式</div>
-                  <div class="setting-desc">瀑布流为竖向下落对齐琴键；时间格按拍长排布；极简为经典排布</div>
+                  <div class="setting-desc">时间格按真实拍长显示并带极细时间标；极简为经典排布</div>
                 </div>
                 <div class="segmented">
-                  ${(['waterfall', 'timeline', 'compact'] as ScoreStyle[])
+                  ${(['timeline', 'compact'] as ScoreStyle[])
                     .map((style) => {
-                      const text = style === 'waterfall' ? '瀑布流' : style === 'timeline' ? '时间格' : '极简';
+                      const text = style === 'timeline' ? '时间格' : '极简';
                       return `<button class="segmented-btn ${this.prefs.scoreStyle === style ? 'active' : ''}" data-score-style="${style}">${text}</button>`;
                     })
                     .join('')}
@@ -2337,9 +2233,9 @@ export class PianoLiteApp {
               <div class="guide-item">
                 <span class="guide-num">1</span>
                 <div>
-                  <h4>瀑布流与简谱读法</h4>
+                  <h4>简谱读法</h4>
                   <p>
-                    默认<strong>瀑布流</strong>会将音条竖直下落并精准对齐下方琴键，音条落到底部判定线即可按键（未按时会温柔停在线上等你）；也可在右上角切回<strong>时间格</strong>或<strong>极简</strong>简谱（数字 <strong>1–7</strong> 对应 Do 到 Si，上下圆点为高低八度）。
+                    数字 <strong>1–7</strong> 对应 Do 到 Si；上方圆点代表高八度，下方圆点代表低八度；下划线表示半拍，<strong>—</strong> 表示延长，<strong>0</strong> 表示休止。
                   </p>
                 </div>
               </div>
@@ -2421,19 +2317,6 @@ export class PianoLiteApp {
         this.measureElements.set(idx, el);
       }
     });
-
-    if (this.prefs.scoreStyle === 'waterfall') {
-      const canvas = this.root.querySelector<HTMLCanvasElement>('[data-role="waterfall-canvas"]');
-      if (canvas) {
-        this.waterfallRenderer = new PianoWaterfallRenderer(canvas);
-        canvas.addEventListener('click', (e) => {
-          const hitStep = this.waterfallRenderer?.hitTestStep(e.clientX, e.clientY);
-          if (hitStep !== null && hitStep !== undefined) {
-            this.jumpToStep(hitStep);
-          }
-        });
-      }
-    }
   }
 
   private bindUiClicks(): void {
