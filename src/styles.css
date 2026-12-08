@@ -614,13 +614,13 @@ body {
   box-shadow: 0 3px 10px rgba(50, 173, 230, 0.3);
 }
 
-/* Casual Pure-Melody Sing-Along Flow: gapless, airy, zero empty-space anxiety */
-.measures-grid.is-casual-melody .measure-box {
+/* Clean Gapless Card-Compact Score Layout (Default: scoreStyle = 'compact') */
+.measures-grid.is-card-compact .measure-box {
   gap: 5px;
   padding: 9px 11px;
 }
 
-.measures-grid.is-casual-melody .note-token.compact-token {
+.measures-grid.is-card-compact .note-token.compact-token {
   min-width: 31px;
   min-height: 38px;
   font-size: 17px;
@@ -628,19 +628,29 @@ body {
   border: 1px solid rgba(0, 0, 0, 0.045);
 }
 
-.measures-grid.is-casual-melody .note-token.compact-token.is-done {
+.measures-grid.is-card-compact .note-token.compact-token.is-acc-dot {
+  min-width: 22px;
+  min-height: 28px;
+  padding: 2px 4px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+  background: rgba(0, 0, 0, 0.025);
+  border-color: rgba(0, 0, 0, 0.035);
+}
+
+.measures-grid.is-card-compact .note-token.compact-token.is-done {
   background: transparent;
   border-color: transparent;
   color: var(--text-tertiary);
 }
 
-.measures-grid.is-casual-melody .note-token.compact-token.is-current {
+.measures-grid.is-card-compact .note-token.compact-token.is-current {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
 }
 
-.measures-grid.is-casual-melody .note-token.compact-token.is-demo {
+.measures-grid.is-card-compact .note-token.compact-token.is-demo {
   background: var(--demo);
   border-color: var(--demo);
   color: #ffffff;
@@ -2445,5 +2455,9 @@ body {
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .score-switches-row {
+    flex-wrap: wrap;
+    gap: 5px;
   }
 }

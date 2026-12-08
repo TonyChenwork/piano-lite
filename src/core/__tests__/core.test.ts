@@ -393,8 +393,8 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(parseChordSymbol('G/B')?.bass).toBe(47);
     expect(buildInteractiveChordRoll('Am').length).toBe(4);
 
-    // Default score style is timeline, and playhead resolves smoothly across both text and MIDI songs
-    expect(DEFAULT_PREFS.scoreStyle).toBe('timeline');
+    // Default score style is compact (gapless card flow), and timeline playhead resolves smoothly
+    expect(DEFAULT_PREFS.scoreStyle).toBe('compact');
     const odeTl = buildSongTimeline(ode);
     expect(odeTl.measureSpans.length).toBe(ode.measures.length);
     const midPos = resolvePlayheadPosition(odeTl.measureSpans, odeTl.measureSpans[0].endSec / 2);
@@ -444,9 +444,17 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
         skyLongGaps += 1;
       }
     }
-    // Previously 17 long >1.8s gaps in RH-only melody; Touch Pianist LH integration reduces it drastically
-    expect(skyLongGaps).toBeLessThanOrEqual(4);
+    // Option 2 steady-pulse filler eliminates ALL >1.45-beat dead-air gaps across BOTH MIDI and text songs!
+    expect(skyLongGaps).toBe(0);
     expect(skyCasual.steps.length).toBeGreaterThan(sky.playableSteps.length);
+
+    const odeCasual = buildCasualFlow(ode, odeTl);
+    let odeMaxGap = 0;
+    for (let i = 1; i < odeCasual.steps.length; i++) {
+      odeMaxGap = Math.max(odeMaxGap, odeCasual.steps[i].startSec - odeCasual.steps[i - 1].startSec);
+    }
+    expect(odeMaxGap).toBeLessThanOrEqual(odeTl.beatSecAt1x * 1.45);
+    expect(odeCasual.steps.some((st) => st.isAccompanimentOnly)).toBe(true);
 
     // Verify Pure-Melody Sing-Along Flow (Option 1): 1-to-1 with melody notes, zero `•` interruptions, with simultaneous LH cushion
     const skyMelodyFlow = buildCasualMelodyFlow(sky, buildSongTimeline(sky));

@@ -1,3 +1,4 @@
+import { parseChordSymbol } from './chords';
 import { resolvePlayheadPosition, type NoteAnchor, type SongTimeline } from './scheduler';
 import type { ScoreNote, Song } from './scoreParser';
 
@@ -95,6 +96,63 @@ export function buildCasualFlow(song: Song, timeline: SongTimeline): CasualFlow 
 
   // Sort chronologically; melody first at equal timestamps so it anchors cleanly
   raw.sort((a, b) => a.startSec - b.startSec || (b.isMelody ? 1 : 0) - (a.isMelody ? 1 : 0));
+
+  // 2.5 Option 2 Steady-Pulse Gap Filler:
+  // Ensure NO dead-air gaps (> 1.35 beats) remain on held long notes or rests in either text or MIDI songs,
+  // by inserting gentle left-hand harmonic arpeggio pulses right on the beat grid.
+  const beatSec = Math.max(0.28, timeline.beatSecAt1x || 0.6);
+  const initialTimes: number[] = [];
+  for (const item of raw) {
+    if (initialTimes.length === 0 || item.startSec - initialTimes[initialTimes.length - 1] > 0.048) {
+      initialTimes.push(item.startSec);
+    }
+  }
+
+  let fallbackChordArp: number[] = [48, 55, 60, 52]; // Warm C-major default cushion
+  const fillVoices: RawTimedVoice[] = [];
+  for (let i = 0; i < initialTimes.length - 1; i++) {
+    const t0 = initialTimes[i];
+    const t1 = initialTimes[i + 1];
+    const gap = t1 - t0;
+    if (gap <= beatSec * 1.35 || gap > beatSec * 16) continue;
+
+    const resolved0 = resolvePlayheadPosition(timeline.measureSpans, t0);
+    const mIdx = resolved0?.measureIndex ?? 0;
+    const chordSym = song.measures[mIdx]?.chords?.[0];
+    if (chordSym) {
+      const parsed = parseChordSymbol(chordSym);
+      if (parsed) fallbackChordArp = [...parsed.arp];
+    } else {
+      // Derive warm harmonic cushion from nearest preceding bass/accompaniment note
+      const nearAcc = timeline.accompanimentEvents.find(
+        (a) => a.startSec <= t0 + 0.05 && a.startSec >= t0 - beatSec * 4,
+      );
+      if (nearAcc && nearAcc.midis.length > 0) {
+        const root = Math.max(40, Math.min(55, nearAcc.midis[0]));
+        fallbackChordArp = [root, root + 7, root + 12, root + 7];
+      }
+    }
+
+    let stepIdx = 1;
+    let fillT = t0 + beatSec;
+    while (fillT <= t1 - beatSec * 0.45 && stepIdx <= 12) {
+      const pitch = fallbackChordArp[stepIdx % fallbackChordArp.length];
+      fillVoices.push({
+        startSec: fillT,
+        durationSec: Math.min(1.1, beatSec * 1.15),
+        midi: pitch,
+        velocity: 0.29,
+        isMelody: false,
+      });
+      stepIdx += 1;
+      fillT += beatSec;
+    }
+  }
+
+  if (fillVoices.length > 0) {
+    raw.push(...fillVoices);
+    raw.sort((a, b) => a.startSec - b.startSec || (b.isMelody ? 1 : 0) - (a.isMelody ? 1 : 0));
+  }
 
   // 3. Cluster simultaneous voices (within 48ms) into single Touch Pianist tap events
   const clusters: RawTimedVoice[][] = [];

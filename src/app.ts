@@ -1,5 +1,5 @@
 import { PianoAudioEngine, type AudioEngineState } from './core/audioEngine';
-import { buildCasualMelodyFlow, type CasualFlow, type CasualTapStep } from './core/casualFlow';
+import { buildCasualFlow, type CasualFlow, type CasualTapStep } from './core/casualFlow';
 import { buildInteractiveChordRoll } from './core/chords';
 import { parseMidiArrayBuffer, type MidiImportResult } from './core/midiImporter';
 import {
@@ -128,7 +128,7 @@ export class PianoLiteApp {
     this.masterSong = this.findSongById(this.prefs.selectedSongId) ?? BUILTIN_SONGS[0];
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
-    this.currentCasualFlow = buildCasualMelodyFlow(this.currentSong, this.currentTimeline);
+    this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
     this.keyboardWindow = this.buildWindowForCurrentSong();
 
     this.audio = new PianoAudioEngine((state) => {
@@ -320,7 +320,9 @@ export class PianoLiteApp {
         const speed = Math.max(0.25, this.prefs.tempoMultiplier);
         const voicesToPlay = this.prefs.accompanimentEnabled
           ? tap.voices
-          : tap.voices.filter((v) => v.isMelody);
+          : tap.isAccompanimentOnly
+            ? tap.voices.slice(0, 1)
+            : tap.voices.filter((v) => v.isMelody);
         const activeVoices = voicesToPlay.length > 0 ? voicesToPlay : tap.voices;
         soundMidis = activeVoices.map((v) => v.midi);
         visualKeyMidis = isVirtual ? [] : [sessionKey];
@@ -642,7 +644,7 @@ export class PianoLiteApp {
 
   private refreshCurrentTimeline(): void {
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
-    this.currentCasualFlow = buildCasualMelodyFlow(this.currentSong, this.currentTimeline);
+    this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
   }
 
   private stopGuidedPlayheadGlide(): void {
@@ -662,7 +664,7 @@ export class PianoLiteApp {
   }
 
   private usesTimelinePlayhead(): boolean {
-    return this.prefs.scoreStyle === 'timeline' && this.prefs.playMode !== 'casual';
+    return this.prefs.scoreStyle === 'timeline';
   }
 
   private mountPlayhead(
@@ -1367,7 +1369,7 @@ export class PianoLiteApp {
             <div class="score-tip">
               ${
                 this.prefs.playMode === 'casual'
-                  ? `<span class="casual-mode-pill" title="当前为随心跟唱模式：无空格、无伴奏打断，按任意键顺着主旋律弹奏，左手和弦自动托底">随心 · 零空格按旋律弹奏</span>`
+                  ? `<span class="casual-mode-pill" title="当前为随心匀速体验模式：按任意键顺谱演奏，长音与空档已自动补满左手节拍，不留长空">随心 · 全曲填满匀速按</span>`
                   : ''
               }
               <span class="score-tip-text">${this.escapeHtml(
@@ -1378,6 +1380,16 @@ export class PianoLiteApp {
             </div>
             <div class="score-meta-right">
               <div class="score-switches-row">
+                <div class="score-segmented" role="group" aria-label="乐谱样式" title="切换无空格紧凑样式或按拍长排布的长短格样式">
+                  <button
+                    class="score-seg-btn ${this.prefs.scoreStyle === 'compact' ? 'active' : ''}"
+                    data-score-style="compact"
+                  >紧凑</button>
+                  <button
+                    class="score-seg-btn ${this.prefs.scoreStyle === 'timeline' ? 'active' : ''}"
+                    data-score-style="timeline"
+                  >长短格</button>
+                </div>
                 <div class="score-segmented" role="group" aria-label="键盘模式" title="切换简易 1–7 单排大键或标准 15 键">
                   <button
                     class="score-seg-btn ${this.prefs.keyboardLayout === 'simple7' ? 'active' : ''}"
@@ -1413,10 +1425,8 @@ export class PianoLiteApp {
               : ''
           }
           <div class="score-scroll">
-            <div class="measures-grid ${
-              this.prefs.playMode === 'casual'
-                ? 'style-compact is-casual-melody'
-                : `style-${this.prefs.scoreStyle}`
+            <div class="measures-grid style-${this.prefs.scoreStyle} ${
+              this.prefs.scoreStyle === 'compact' ? 'is-card-compact' : ''
             }" data-role="measures-grid">
               ${this.renderMeasuresHTML()}
             </div>
@@ -1583,24 +1593,79 @@ export class PianoLiteApp {
   }
 
   private renderCasualMeasuresHTML(): string {
-    // Pure Melody Sing-Along Flow: gapless compact phrase boxes, ZERO empty measures, ZERO rests, ZERO `•` dots
+    const defaultBeats = parseTimeSignatureBeats(this.currentSong.timeSignature);
+
+    if (this.prefs.scoreStyle === 'compact') {
+      return this.currentSong.measures
+        .map((measure) => {
+          const steps = this.currentCasualFlow.byMeasure.get(measure.index) ?? [];
+          if (steps.length === 0) return '';
+          const notesHtml = steps.map((tap) => this.renderCasualCompactTokenHTML(tap)).join('');
+          return `<div class="measure-box" data-measure="${measure.index}">${notesHtml}</div>`;
+        })
+        .join('');
+    }
+
     return this.currentSong.measures
       .map((measure) => {
+        const totalBeats = Math.max(1, measure.totalBeats ?? defaultBeats);
         const steps = this.currentCasualFlow.byMeasure.get(measure.index) ?? [];
-        if (steps.length === 0) return '';
-        const notesHtml = steps.map((tap) => this.renderCasualCompactTokenHTML(tap)).join('');
-        return `<div class="measure-box" data-measure="${measure.index}">${notesHtml}</div>`;
+        const notesHtml = steps.map((tap) => this.renderCasualTimelineTokenHTML(tap)).join('');
+        const compactBarW = Math.round(Math.max(totalBeats * 62, steps.length * 22 + 16));
+
+        return `
+          <div class="measure-box" data-measure="${measure.index}" style="--beats:${totalBeats}; --compact-bar-w:${compactBarW}px;">
+            <div class="measure-track">
+              <span class="measure-bar-num">${measure.index + 1}</span>
+              ${notesHtml}
+            </div>
+          </div>
+        `;
       })
       .join('');
   }
 
   private renderCasualCompactTokenHTML(tap: CasualTapStep): string {
+    if (tap.isAccompanimentOnly || !tap.melodyNote) {
+      return `<span class="note-token compact-token is-acc-dot" data-step="${tap.stepIndex}" title="左手伴奏节拍">•</span>`;
+    }
     const note = tap.melodyNote;
-    if (!note) return '';
     const inner = note.midis
       .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams: 0, dotted: false }))
       .join('');
     return `<span class="note-token compact-token" data-step="${tap.stepIndex}"><span class="note-token-top">${inner}</span></span>`;
+  }
+
+  private renderCasualTimelineTokenHTML(tap: CasualTapStep): string {
+    if (tap.isAccompanimentOnly || !tap.melodyNote) {
+      return `
+        <span
+          class="note-token timeline-pill is-acc-dot"
+          data-step="${tap.stepIndex}"
+          style="left:${tap.leftPct.toFixed(2)}%; width:${tap.widthPct.toFixed(2)}%;"
+          title="左手伴奏节拍"
+        >•</span>
+      `;
+    }
+    const note = tap.melodyNote;
+    const beams: 0 | 1 | 2 = note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
+    const dotted =
+      Math.abs(note.duration - 1.5) < 0.02 ||
+      Math.abs(note.duration - 0.75) < 0.02 ||
+      Math.abs(note.duration - 0.375) < 0.02;
+    const inner = note.midis
+      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
+      .join('');
+    const isLong = tap.widthPct >= 16;
+    return `
+      <span
+        class="note-token timeline-pill ${isLong ? 'is-long' : ''}"
+        data-step="${tap.stepIndex}"
+        style="left:${tap.leftPct.toFixed(2)}%; width:${tap.widthPct.toFixed(2)}%;"
+      >
+        <span class="note-token-top">${inner}</span>
+      </span>
+    `;
   }
 
   private renderPianoKeysHTML(): string {
@@ -2038,12 +2103,12 @@ export class PianoLiteApp {
               <div class="setting-row">
                 <div>
                   <div class="setting-label">乐谱样式</div>
-                  <div class="setting-desc">时间格按真实拍长显示并带极细时间标；极简为经典排布</div>
+                  <div class="setting-desc">紧凑为无空格卡片排布；长短格按真实拍长显示宽窄并带极细引导线</div>
                 </div>
                 <div class="segmented">
-                  ${(['timeline', 'compact'] as ScoreStyle[])
+                  ${(['compact', 'timeline'] as ScoreStyle[])
                     .map((style) => {
-                      const text = style === 'timeline' ? '时间格' : '极简';
+                      const text = style === 'compact' ? '紧凑' : '长短格';
                       return `<button class="segmented-btn ${this.prefs.scoreStyle === style ? 'active' : ''}" data-score-style="${style}">${text}</button>`;
                     })
                     .join('')}
