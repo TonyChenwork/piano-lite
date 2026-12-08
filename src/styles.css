@@ -527,6 +527,31 @@ body {
   border-radius: 999px;
 }
 
+/* ---------- Piano Waterfall Stage (Aligns Pixel-for-Pixel with Piano Keys Below) ---------- */
+.score-card.is-waterfall {
+  min-height: 150px;
+}
+
+.waterfall-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  /* Matches .piano-tray horizontal padding (10px) so columns align directly over .piano-surface */
+  padding: 0 10px;
+  background: #fafafc;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.waterfall-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
 /* ---------- Classic Minimalist Score Layout (Default: scoreStyle = 'compact') ---------- */
 .measures-grid.style-compact {
   display: grid;
@@ -2202,6 +2227,33 @@ body {
     flex-direction: row;
     align-items: stretch;
   }
+  .score-card.is-waterfall {
+    flex: 0 0 122px;
+    height: 122px;
+    min-height: 122px;
+    max-height: 122px;
+    flex-direction: column;
+  }
+  .score-card.is-waterfall .score-header {
+    order: 0;
+    border-left: none;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.055);
+    padding: 3px 10px;
+    height: 28px;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .score-card.is-waterfall .score-meta-right {
+    width: 100%;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .score-card.is-waterfall .waterfall-stage {
+    /* Matches .piano-tray horizontal padding (6px) in compact mobile landscape */
+    padding: 0 6px;
+  }
   .progress-track {
     position: absolute;
     top: 0;
@@ -2413,5 +2465,9 @@ body {
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .score-switches-row {
+    flex-wrap: wrap;
+    gap: 5px;
   }
 }

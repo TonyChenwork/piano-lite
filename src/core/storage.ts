@@ -2,7 +2,7 @@ import { parseScoreText, type Song, type SongVersion } from './scoreParser';
 
 export type PlayMode = 'casual' | 'guided' | 'free';
 export type LabelMode = 'jianpu' | 'note' | 'minimal';
-export type ScoreStyle = 'compact' | 'timeline';
+export type ScoreStyle = 'waterfall' | 'timeline' | 'compact';
 export type KeyboardLayout = 'standard' | 'simple7';
 
 export interface UserPreferences {
@@ -24,7 +24,7 @@ export interface UserPreferences {
 }
 
 const PREFS_KEY = 'pianolite:prefs:v1';
-const CURRENT_PREFS_VERSION = 5;
+const CURRENT_PREFS_VERSION = 6;
 const CUSTOM_SONGS_KEY = 'pianolite:custom-songs:v1';
 
 interface StoredSongRecord {
@@ -45,7 +45,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   prefsVersion: CURRENT_PREFS_VERSION,
   playMode: 'casual',
   songVersion: 'highlight',
-  scoreStyle: 'timeline',
+  scoreStyle: 'waterfall',
   keyboardLayout: 'simple7',
   labelMode: 'jianpu',
   dimUnusedBlackKeys: true,
@@ -83,6 +83,9 @@ export function loadPreferences(): UserPreferences {
     }
     if (prevVersion < 5) {
       merged.playMode = 'casual';
+    }
+    if (prevVersion < 6) {
+      merged.scoreStyle = 'waterfall';
     }
     merged.prefsVersion = CURRENT_PREFS_VERSION;
     return merged;
