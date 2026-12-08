@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  computeRegisterGain,
-  computeReleaseStartTime,
-  computeReleaseTimeConstant,
-} from '../audioEngine';
+import { computeReleaseStartTime } from '../audioEngine';
 import { buildInteractiveChordRoll, parseChordSymbol } from '../chords';
 import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImporter';
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
@@ -437,13 +433,6 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
     expect(computeReleaseStartTime(0.4, 1.7, 0.22)).toBeCloseTo(0.4, 4);
     expect(computeReleaseStartTime(1.55, 1.7, 0.22)).toBeCloseTo(1.7, 4);
     expect(computeReleaseStartTime(1.85, 1.7, 0.22)).toBeCloseTo(1.85, 4);
-
-    // Concert grand piano acoustic voicing: warm bass body, gentle treble taper, lush natural sustain tau
-    expect(computeRegisterGain(48)).toBeGreaterThan(1.05);
-    expect(computeRegisterGain(64)).toBeCloseTo(1, 4);
-    expect(computeRegisterGain(84)).toBeLessThan(0.9);
-    expect(computeReleaseTimeConstant(true, false).tauSec).toBeGreaterThanOrEqual(1.0);
-    expect(computeReleaseTimeConstant(false, false).tauSec).toBeLessThan(0.4);
 
     // Plan A single-needle gentle glide: never overshoots next note, soft emerald glow on beat
     const guided = new GuidedPlayheadController();

@@ -24,7 +24,7 @@ export interface UserPreferences {
 }
 
 const PREFS_KEY = 'pianolite:prefs:v1';
-const CURRENT_PREFS_VERSION = 8;
+const CURRENT_PREFS_VERSION = 5;
 const CUSTOM_SONGS_KEY = 'pianolite:custom-songs:v1';
 
 interface StoredSongRecord {
@@ -83,9 +83,6 @@ export function loadPreferences(): UserPreferences {
     }
     if (prevVersion < 5) {
       merged.playMode = 'casual';
-    }
-    if (prevVersion < 8) {
-      merged.scoreStyle = 'timeline';
     }
     if (merged.scoreStyle !== 'timeline' && merged.scoreStyle !== 'compact') {
       merged.scoreStyle = 'timeline';

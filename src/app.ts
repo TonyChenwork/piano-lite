@@ -76,7 +76,6 @@ export class PianoLiteApp {
   private stepHitMidis = new Set<number>();
   private completed = false;
   private lastAccompaniedMeasureIdx = -1;
-  private lastCasualAdvanceMs = 0;
   /** Maps input key ID (display MIDI or casual virtual key ID) -> sounding MIDI(s) + lit visual key(s) */
   private activeNoteSessions = new Map<number, { soundMidis: number[]; visualKeyMidis: number[] }>();
   private keyVisualRefCount = new Map<number, number>();
@@ -273,18 +272,10 @@ export class PianoLiteApp {
     let shouldAdvanceCasual = false;
 
     if (this.prefs.playMode === 'casual' && !this.completed) {
-      // Anti-accidental-double-trigger guard (65ms): prevents two overlapping fingers / accidental graze
-      // from skipping multiple melody notes at once in Casual mode!
-      const nowMs = performance.now();
-      if (nowMs - this.lastCasualAdvanceMs < 65) {
-        return;
-      }
-
       // Casual (随心) mode: ANY piano key or PC alphanumeric key plays the exact current song note
       // and illuminates the real sounding key on the keyboard so the player focuses purely on rhythm!
       const step = this.currentSong.playableSteps[this.currentStepIndex];
       if (step && step.midis.length > 0) {
-        this.lastCasualAdvanceMs = nowMs;
         soundMidis = [...step.midis];
         visualKeyMidis = [...new Set(step.midis.map((m) => this.toDisplayKeyMidi(m)))];
         const ev = this.currentTimeline.events[this.currentStepIndex];
@@ -411,16 +402,15 @@ export class PianoLiteApp {
     if (roll.length === 0) return;
     const now = this.audio.getCurrentTime();
     if (now <= 0) return;
-    this.audio.cancelPendingAccompaniment();
     for (const item of roll) {
-      this.audio.scheduleNote(item.midi, now + item.delaySec, item.durationSec, item.velocity, true);
+      this.audio.scheduleNote(item.midi, now + item.delaySec, item.durationSec, item.velocity);
     }
   }
 
   /**
-   * For dual-track MIDI songs, pressing each melody key plays the authentic left-hand piano
-   * accompaniment notes that belong to this step's time slice — AND immediately cancels any
-   * unplayed future accompaniment notes from the previous step so fast playing never clashes!
+   * For dual-track MIDI songs (including 4:18 immersive transcriptions & 虫虫钢琴 .mid imports),
+   * pressing each guided melody key automatically plays the authentic original left-hand piano
+   * accompaniment notes that belong to this step's time slice!
    */
   private triggerMidiAccompanimentForStep(stepIndex: number): void {
     const acc = this.currentSong.midiAccompaniment;
@@ -430,9 +420,6 @@ export class PianoLiteApp {
 
     const now = this.audio.getCurrentTime();
     if (now <= 0) return;
-
-    // Cancel any unplayed future accompaniment notes from the previous step so they never pile up!
-    this.audio.cancelPendingAccompaniment();
 
     const nextStep = this.currentSong.playableSteps[stepIndex + 1];
     const windowStart = step.exactStartSec - 0.045;
@@ -449,7 +436,7 @@ export class PianoLiteApp {
       const relDelay = Math.max(0, (ev.startSec - step.exactStartSec) / speed);
       const dur = Math.max(0.1, ev.durationSec / speed);
       for (const m of ev.midis) {
-        this.audio.scheduleNote(m, now + relDelay, dur, ev.velocity, true);
+        this.audio.scheduleNote(m, now + relDelay, dur, ev.velocity);
       }
     }
   }
