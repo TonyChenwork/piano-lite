@@ -1,4 +1,5 @@
 import { PianoAudioEngine, type AudioEngineState } from './core/audioEngine';
+import { buildCasualFlow, type CasualFlow, type CasualTapStep } from './core/casualFlow';
 import { buildInteractiveChordRoll } from './core/chords';
 import { parseMidiArrayBuffer, type MidiImportResult } from './core/midiImporter';
 import {
@@ -22,6 +23,7 @@ import {
   parseTimeSignatureBeats,
   resolvePlayheadFromAnchors,
   TapTempoMeter,
+  type NoteAnchor,
   type SchedulerState,
   type SongTimeline,
   type TimelineEvent,
@@ -87,6 +89,7 @@ export class PianoLiteApp {
   private demoActiveNoteEl: HTMLElement | null = null;
   private demoActiveMidis = new Set<number>();
   private currentTimeline: SongTimeline;
+  private currentCasualFlow: CasualFlow;
   private guidedPlayhead = new GuidedPlayheadController();
   private playheadEl: HTMLElement | null = null;
   private playheadMeasureIdx = -1;
@@ -125,6 +128,7 @@ export class PianoLiteApp {
     this.masterSong = this.findSongById(this.prefs.selectedSongId) ?? BUILTIN_SONGS[0];
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
+    this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
     this.keyboardWindow = this.buildWindowForCurrentSong();
 
     this.audio = new PianoAudioEngine((state) => {
@@ -163,6 +167,32 @@ export class PianoLiteApp {
 
   private isStepMode(): boolean {
     return this.prefs.playMode === 'casual' || this.prefs.playMode === 'guided';
+  }
+
+  private getActiveStepCount(): number {
+    return this.prefs.playMode === 'casual'
+      ? this.currentCasualFlow.steps.length
+      : this.currentSong.playableSteps.length;
+  }
+
+  private getActiveAnchors(): NoteAnchor[] {
+    return this.prefs.playMode === 'casual'
+      ? this.currentCasualFlow.anchors
+      : this.currentTimeline.noteAnchors;
+  }
+
+  private findNearestStepIndexByTime(anchors: NoteAnchor[], targetSec: number): number {
+    if (anchors.length === 0) return 0;
+    let best = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < anchors.length; i++) {
+      const diff = Math.abs(anchors[i].startSec - targetSec);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = i;
+      }
+    }
+    return best;
   }
 
   private getAllSongs(): Song[] {
@@ -274,25 +304,43 @@ export class PianoLiteApp {
 
     if (this.prefs.playMode === 'casual' && !this.completed) {
       // Anti-accidental-double-trigger guard (65ms): prevents two overlapping fingers / accidental graze
-      // from skipping multiple melody notes at once in Casual mode!
+      // from skipping multiple notes at once in Casual mode.
       const nowMs = performance.now();
       if (nowMs - this.lastCasualAdvanceMs < 65) {
         return;
       }
 
-      // Casual (随心) mode: ANY piano key or PC alphanumeric key plays the exact current song note
-      // and illuminates the real sounding key on the keyboard so the player focuses purely on rhythm!
-      const step = this.currentSong.playableSteps[this.currentStepIndex];
-      if (step && step.midis.length > 0) {
+      // Pure Touch Pianist Piano Flow:
+      // - Plays ALL simultaneous RH + LH voices for this exact moment (zero runaway delayed accompaniment!)
+      // - Touching a key on screen only depresses the exact key under your finger (never "exposes" wrong keys!)
+      // - PC keyboard presses keep the piano keyboard calm with zero exposing distant lights.
+      const tap = this.currentCasualFlow.steps[this.currentStepIndex];
+      if (tap && tap.voices.length > 0) {
         this.lastCasualAdvanceMs = nowMs;
-        soundMidis = [...step.midis];
-        visualKeyMidis = [...new Set(step.midis.map((m) => this.toDisplayKeyMidi(m)))];
-        const ev = this.currentTimeline.events[this.currentStepIndex];
         const speed = Math.max(0.25, this.prefs.tempoMultiplier);
-        if (ev) {
-          targetDurationSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
+        const voicesToPlay = this.prefs.accompanimentEnabled
+          ? tap.voices
+          : tap.voices.filter((_v, idx) => idx === 0 || !tap.isAccompanimentOnly);
+        const activeVoices = voicesToPlay.length > 0 ? voicesToPlay : tap.voices;
+        soundMidis = activeVoices.map((v) => v.midi);
+        visualKeyMidis = isVirtual ? [] : [sessionKey];
+
+        const prevSession = this.activeNoteSessions.get(sessionKey);
+        if (prevSession) {
+          for (const m of prevSession.soundMidis) {
+            this.audio.noteOff(m);
+          }
+          this.releaseVisualKeys(prevSession.visualKeyMidis);
         }
-        shouldAdvanceCasual = true;
+
+        this.activeNoteSessions.set(sessionKey, { soundMidis, visualKeyMidis });
+        for (const v of activeVoices) {
+          const targetDur = Math.max(0.22, Math.min(2.4, v.durationSec / speed));
+          this.audio.noteOn(v.midi, v.velocity, targetDur);
+        }
+        this.retainVisualKeys(visualKeyMidis);
+        this.advanceCasualStep();
+        return;
       }
     } else if (this.prefs.playMode === 'guided' && !this.completed && !isVirtual) {
       const step = this.currentSong.playableSteps[this.currentStepIndex];
@@ -406,6 +454,20 @@ export class PianoLiteApp {
     }
   }
 
+  private advanceCasualStep(): void {
+    this.stepHitMidis.clear();
+    const prevIdx = this.currentStepIndex;
+    this.currentStepIndex += 1;
+
+    if (this.currentStepIndex >= this.currentCasualFlow.steps.length) {
+      this.completed = true;
+      this.updateGuidedVisuals(prevIdx);
+      this.renderCompletionBanner();
+    } else {
+      this.updateGuidedVisuals(prevIdx);
+    }
+  }
+
   private triggerInteractiveLeftHandChord(chordSymbol: string): void {
     const roll = buildInteractiveChordRoll(chordSymbol);
     if (roll.length === 0) return;
@@ -455,15 +517,21 @@ export class PianoLiteApp {
   }
 
   private jumpToStep(stepIndex: number): void {
-    const clampedIdx = Math.max(0, Math.min(this.currentSong.playableSteps.length - 1, stepIndex));
+    const total = this.getActiveStepCount();
+    const clampedIdx = Math.max(0, Math.min(Math.max(0, total - 1), stepIndex));
+    const targetAnchor = this.getActiveAnchors()[clampedIdx];
 
-    // If Demo is playing or paused, seek Demo directly to this note!
+    // If Demo is playing or paused, seek Demo directly to this timestamp!
     if (this.demoState !== 'idle') {
       this.currentStepIndex = clampedIdx;
       this.stepHitMidis.clear();
       this.lastAccompaniedMeasureIdx = -1;
       this.completed = false;
-      this.scheduler.seekToStep(clampedIdx);
+      if (targetAnchor) {
+        this.scheduler.seekToSec(targetAnchor.startSec);
+      } else {
+        this.scheduler.seekToStep(clampedIdx);
+      }
       return;
     }
 
@@ -481,9 +549,8 @@ export class PianoLiteApp {
       this.updateGuidedVisuals(prevIdx, true);
     } else {
       // In Free mode, also highlight the chosen starting spot so clicking 示范 plays from here
-      const anchor = this.currentTimeline.noteAnchors[clampedIdx];
-      if (anchor) {
-        this.mountPlayhead(anchor.measureIndex, anchor.leftPct, 'guided');
+      if (targetAnchor) {
+        this.mountPlayhead(targetAnchor.measureIndex, targetAnchor.leftPct, 'guided');
         const el = this.stepElements.get(clampedIdx);
         if (el) this.scrollTokenIntoScoreView(el);
       }
@@ -504,7 +571,7 @@ export class PianoLiteApp {
   private updateGuidedVisuals(prevStepIdx: number, fullRefresh = false): void {
     if (!this.isStepMode()) return;
 
-    const total = this.currentSong.playableSteps.length;
+    const total = this.getActiveStepCount();
 
     if (fullRefresh) {
       for (const [idx, el] of this.stepElements) {
@@ -575,6 +642,7 @@ export class PianoLiteApp {
 
   private refreshCurrentTimeline(): void {
     this.currentTimeline = buildSongTimeline(this.currentSong, this.getEffectiveBpm());
+    this.currentCasualFlow = buildCasualFlow(this.currentSong, this.currentTimeline);
   }
 
   private stopGuidedPlayheadGlide(): void {
@@ -631,7 +699,7 @@ export class PianoLiteApp {
       this.clearPlayhead();
       return;
     }
-    const pos = resolvePlayheadFromAnchors(this.currentTimeline.noteAnchors, songTimeSec);
+    const pos = resolvePlayheadFromAnchors(this.getActiveAnchors(), songTimeSec);
     if (!pos) return;
     this.mountPlayhead(pos.measureIndex, pos.leftPct, mode);
   }
@@ -650,14 +718,16 @@ export class PianoLiteApp {
       this.clearPlayhead();
       return;
     }
-    const anchors = this.currentTimeline.noteAnchors;
+    const anchors = this.getActiveAnchors();
     if (anchors.length === 0) {
       this.clearPlayhead();
       return;
     }
-    const curTime = this.completed
-      ? this.currentTimeline.totalDurationSec
-      : (anchors[this.currentStepIndex]?.startSec ?? 0);
+    const totalDur =
+      this.prefs.playMode === 'casual'
+        ? this.currentCasualFlow.totalDurationSec
+        : this.currentTimeline.totalDurationSec;
+    const curTime = this.completed ? totalDur : (anchors[this.currentStepIndex]?.startSec ?? 0);
     const snap = this.guidedPlayhead.reset(curTime, performance.now());
     if (this.completed) {
       const last = anchors[anchors.length - 1];
@@ -676,7 +746,7 @@ export class PianoLiteApp {
       this.clearPlayhead();
       return;
     }
-    const anchors = this.currentTimeline.noteAnchors;
+    const anchors = this.getActiveAnchors();
     const fromAnchor = anchors[fromStepIdx];
     const toAnchor = anchors[toStepIdx];
     if (!fromAnchor || !toAnchor) {
@@ -730,6 +800,9 @@ export class PianoLiteApp {
   }
 
   private findMeasureIndexForStep(stepIndex: number): number {
+    if (this.prefs.playMode === 'casual') {
+      return this.currentCasualFlow.steps[stepIndex]?.measureIndex ?? -1;
+    }
     for (const measure of this.currentSong.measures) {
       if (measure.notes.some((n) => n.stepIndex === stepIndex)) {
         return measure.index;
@@ -856,8 +929,14 @@ export class PianoLiteApp {
     } else if (this.demoState === 'paused') {
       void this.resumeDemo();
     } else {
-      const startStep = !this.completed && this.currentStepIndex > 0 ? this.currentStepIndex : 0;
-      void this.startDemo({ startFromStep: startStep });
+      if (!this.completed && this.currentStepIndex > 0) {
+        const anchor = this.getActiveAnchors()[this.currentStepIndex];
+        if (anchor) {
+          void this.startDemo({ startFromSec: anchor.startSec });
+          return;
+        }
+      }
+      void this.startDemo({ startFromStep: 0 });
     }
   }
 
@@ -906,7 +985,12 @@ export class PianoLiteApp {
     this.clearDemoVisuals();
     if (!ev) return;
 
-    const el = this.stepElements.get(ev.stepIndex);
+    const visualStepIdx =
+      this.prefs.playMode === 'casual'
+        ? this.findNearestStepIndexByTime(this.currentCasualFlow.anchors, ev.startSec)
+        : ev.stepIndex;
+
+    const el = this.stepElements.get(visualStepIdx);
     if (el) {
       el.classList.add('is-demo');
       this.demoActiveNoteEl = el;
@@ -1010,6 +1094,7 @@ export class PianoLiteApp {
 
   private setPlayMode(mode: PlayMode): void {
     if (this.prefs.playMode === mode) return;
+    const prevAnchorSec = this.getActiveAnchors()[this.currentStepIndex]?.startSec ?? 0;
     this.stopDemo();
     this.pointerCtrl.releaseAll();
     this.pcKeyCtrl.releaseAll();
@@ -1018,6 +1103,12 @@ export class PianoLiteApp {
     this.pcKeyCtrl.setCasualMode(mode === 'casual');
     this.completed = false;
     this.stepHitMidis.clear();
+    if (mode === 'casual' || mode === 'guided') {
+      this.currentStepIndex = this.findNearestStepIndexByTime(
+        this.getActiveAnchors(),
+        prevAnchorSec,
+      );
+    }
     this.savePrefs();
     this.render();
     if (mode === 'casual') {
@@ -1204,8 +1295,8 @@ export class PianoLiteApp {
     ]
       .filter(Boolean)
       .join(' ');
-    const totalSteps = this.currentSong.playableSteps.length;
-    const doneSteps = this.completed ? totalSteps : this.currentStepIndex;
+    const totalSteps = this.getActiveStepCount();
+    const doneSteps = this.completed ? totalSteps : Math.min(totalSteps, this.currentStepIndex);
     const progressPct = totalSteps > 0 ? (doneSteps / totalSteps) * 100 : 0;
 
     this.root.className = rootClasses;
@@ -1363,6 +1454,10 @@ export class PianoLiteApp {
   }
 
   private renderMeasuresHTML(): string {
+    if (this.prefs.playMode === 'casual') {
+      return this.renderCasualMeasuresHTML();
+    }
+
     if (this.prefs.scoreStyle === 'compact') {
       return this.currentSong.measures
         .map((measure) => {
@@ -1473,6 +1568,86 @@ export class PianoLiteApp {
         class="note-token timeline-pill ${isLong ? 'is-long' : ''}"
         data-step="${note.stepIndex}"
         style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%;"
+      >
+        <span class="note-token-top">${inner}</span>
+      </span>
+    `;
+  }
+
+  private renderCasualMeasuresHTML(): string {
+    const defaultBeats = parseTimeSignatureBeats(this.currentSong.timeSignature);
+
+    if (this.prefs.scoreStyle === 'compact') {
+      return this.currentSong.measures
+        .map((measure) => {
+          const steps = this.currentCasualFlow.byMeasure.get(measure.index) ?? [];
+          const notesHtml = steps.map((tap) => this.renderCasualCompactTokenHTML(tap)).join('');
+          return `<div class="measure-box" data-measure="${measure.index}">${notesHtml}</div>`;
+        })
+        .join('');
+    }
+
+    return this.currentSong.measures
+      .map((measure) => {
+        const totalBeats = Math.max(1, measure.totalBeats ?? defaultBeats);
+        const steps = this.currentCasualFlow.byMeasure.get(measure.index) ?? [];
+        const notesHtml = steps.map((tap) => this.renderCasualTimelineTokenHTML(tap)).join('');
+        const compactBarW = Math.round(Math.max(totalBeats * 62, steps.length * 22 + 16));
+
+        return `
+          <div class="measure-box" data-measure="${measure.index}" style="--beats:${totalBeats}; --compact-bar-w:${compactBarW}px;">
+            <div class="measure-track">
+              <span class="measure-bar-num">${measure.index + 1}</span>
+              ${notesHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private renderCasualCompactTokenHTML(tap: CasualTapStep): string {
+    if (tap.isAccompanimentOnly || !tap.melodyNote) {
+      return `<span class="note-token compact-token is-acc-dot" data-step="${tap.stepIndex}" title="左手伴奏节拍">•</span>`;
+    }
+    const note = tap.melodyNote;
+    const beams: 0 | 1 | 2 = note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
+    const dotted =
+      Math.abs(note.duration - 1.5) < 0.02 ||
+      Math.abs(note.duration - 0.75) < 0.02 ||
+      Math.abs(note.duration - 0.375) < 0.02;
+    const inner = note.midis
+      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
+      .join('');
+    return `<span class="note-token compact-token" data-step="${tap.stepIndex}"><span class="note-token-top">${inner}</span></span>`;
+  }
+
+  private renderCasualTimelineTokenHTML(tap: CasualTapStep): string {
+    if (tap.isAccompanimentOnly || !tap.melodyNote) {
+      return `
+        <span
+          class="note-token timeline-pill is-acc-dot"
+          data-step="${tap.stepIndex}"
+          style="left:${tap.leftPct.toFixed(2)}%; width:${tap.widthPct.toFixed(2)}%;"
+          title="左手伴奏节拍"
+        >•</span>
+      `;
+    }
+    const note = tap.melodyNote;
+    const beams: 0 | 1 | 2 = note.duration <= 0.375 ? 2 : note.duration <= 0.75 ? 1 : 0;
+    const dotted =
+      Math.abs(note.duration - 1.5) < 0.02 ||
+      Math.abs(note.duration - 0.75) < 0.02 ||
+      Math.abs(note.duration - 0.375) < 0.02;
+    const inner = note.midis
+      .map((midi) => renderJianpuHTML(midiToJianpu(midi), { beams, dotted }))
+      .join('');
+    const isLong = tap.widthPct >= 16;
+    return `
+      <span
+        class="note-token timeline-pill ${isLong ? 'is-long' : ''}"
+        data-step="${tap.stepIndex}"
+        style="left:${tap.leftPct.toFixed(2)}%; width:${tap.widthPct.toFixed(2)}%;"
       >
         <span class="note-token-top">${inner}</span>
       </span>

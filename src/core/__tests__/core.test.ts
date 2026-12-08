@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { computeReleaseStartTime } from '../audioEngine';
+import { buildCasualFlow } from '../casualFlow';
 import { buildInteractiveChordRoll, parseChordSymbol } from '../chords';
 import { computeBestBeginnerTranspose, parseMidiArrayBuffer } from '../midiImporter';
 import { computeKeyboardWindow, jianpuToMidi, midiToJianpu } from '../notes';
@@ -425,6 +426,28 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
       expect(resolved?.measureIndex).toBe(a.measureIndex);
       expect(resolved?.leftPct).toBeCloseTo(Math.max(0.5, a.leftPct), 2);
     }
+    // Verify Touch Pianist casual flow eliminates long 4-13s dead-air gaps by integrating LH piano taps
+    const canon = BUILTIN_SONGS.find((s) => s.id === 'canon-variation')!;
+    const canonCasual = buildCasualFlow(canon, buildSongTimeline(canon));
+    let canonMaxGap = 0;
+    for (let i = 1; i < canonCasual.steps.length; i++) {
+      canonMaxGap = Math.max(canonMaxGap, canonCasual.steps[i].startSec - canonCasual.steps[i - 1].startSec);
+    }
+    expect(canonMaxGap).toBeLessThan(2.5);
+    expect(canonCasual.steps.some((st) => st.isAccompanimentOnly)).toBe(true);
+    expect(canonCasual.steps.some((st) => st.voices.length >= 2)).toBe(true);
+
+    const skyCasual = buildCasualFlow(sky, buildSongTimeline(sky));
+    let skyLongGaps = 0;
+    for (let i = 1; i < skyCasual.steps.length; i++) {
+      if (skyCasual.steps[i].startSec - skyCasual.steps[i - 1].startSec > 1.8) {
+        skyLongGaps += 1;
+      }
+    }
+    // Previously 17 long >1.8s gaps in RH-only melody; Touch Pianist LH integration reduces it drastically
+    expect(skyLongGaps).toBeLessThanOrEqual(4);
+    expect(skyCasual.steps.length).toBeGreaterThan(sky.playableSteps.length);
+
     // Verify default playMode is casual (随心), keyboard layout is simple7, realistic ±0.22s tail-snap release
     expect(DEFAULT_PREFS.playMode).toBe('casual');
     expect(DEFAULT_PREFS.keyboardLayout).toBe('simple7');

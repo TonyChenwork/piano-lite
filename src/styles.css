@@ -792,6 +792,51 @@ body {
   z-index: 4;
 }
 
+/* Subtle dot pills for left-hand accompaniment taps in Casual (Touch Pianist) mode */
+.note-token.is-acc-dot {
+  color: var(--text-tertiary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.note-token.timeline-pill.is-acc-dot {
+  min-width: 14px;
+  top: 11px;
+  bottom: 11px;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(142, 142, 147, 0.14);
+  border-color: rgba(142, 142, 147, 0.2);
+  box-shadow: none;
+}
+
+.note-token.compact-token.is-acc-dot {
+  min-width: 18px;
+  min-height: 28px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  color: rgba(142, 142, 147, 0.72);
+}
+
+.note-token.is-acc-dot.is-done {
+  opacity: 0.42;
+}
+
+.note-token.is-acc-dot.is-current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 2px 8px var(--accent-glow);
+  opacity: 1;
+}
+
+.note-token.is-acc-dot.is-demo {
+  background: var(--demo);
+  border-color: var(--demo);
+  color: #ffffff;
+  opacity: 1;
+}
+
 .note-token-top {
   display: inline-flex;
   align-items: center;

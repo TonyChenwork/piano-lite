@@ -495,16 +495,22 @@ export class HardwareScoreScheduler {
     const clampedIdx = Math.max(0, Math.min(this.timeline.events.length - 1, stepIndex));
     const ev = this.timeline.events[clampedIdx];
     if (!ev) return;
+    this.seekToSec(ev.startSec);
+  }
 
+  seekToSec(targetSec: number): void {
+    if (!this.timeline || this.state === 'idle') return;
+    const clampedSec = Math.max(0, Math.min(this.timeline.totalDurationSec, targetSec));
     if (this.state === 'playing') {
       this.clearTimers();
       this.audio.stopAll();
-      this.beginFromSongTime(ev.startSec);
+      this.beginFromSongTime(clampedSec);
     } else if (this.state === 'paused') {
-      this.pausedSongTimeSec = ev.startSec;
-      this.lastUiStepIdx = ev.stepIndex;
-      this.callbacks.onActiveEventChange(ev);
-      this.callbacks.onTimeUpdate?.(ev.startSec);
+      this.pausedSongTimeSec = clampedSec;
+      const active = this.findActiveEvent(clampedSec);
+      this.lastUiStepIdx = active ? active.stepIndex : -1;
+      this.callbacks.onActiveEventChange(active);
+      this.callbacks.onTimeUpdate?.(clampedSec);
     }
   }
 
