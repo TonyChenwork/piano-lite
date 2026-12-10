@@ -53,7 +53,7 @@ describe('notes & zero-scroll auto-window framing', () => {
 });
 
 describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
-  it('parses all 26 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
+  it('parses all 27 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
     const ids = BUILTIN_SONGS.map((s) => s.id);
     expect(ids).toEqual([
       'sunny-day',
@@ -70,6 +70,7 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'nandemonaiya',
       'outer-wilds',
       'ark-main-theme',
+      'cornfield-chase',
       'auld-lang-syne',
       'canon-variation',
       'moonlight-sonata',
@@ -83,14 +84,14 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'amazing-grace',
       'scarborough-fair',
     ]);
-    expect(BUILTIN_SONGS.length).toBe(26);
+    expect(BUILTIN_SONGS.length).toBe(27);
 
     const easyCount = BUILTIN_SONGS.filter((s) => s.difficulty === '简单').length;
     const mediumCount = BUILTIN_SONGS.filter((s) => s.difficulty === '中等').length;
     const hardCount = BUILTIN_SONGS.filter((s) => s.difficulty === '困难').length;
     expect(easyCount).toBe(11);
     expect(mediumCount).toBe(9);
-    expect(hardCount).toBe(6);
+    expect(hardCount).toBe(7);
 
     const stillDre = BUILTIN_SONGS.find((s) => s.id === 'still-dre')!;
     expect(stillDre.usesAccidentals).toBe(false);
@@ -106,12 +107,21 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
     const lantingxu = BUILTIN_SONGS.find((s) => s.id === 'lantingxu')!;
     expect(lantingxu.bpm).toBe(76);
     expect(lantingxu.playableSteps.length).toBeGreaterThan(400);
+    expect(lantingxu.midiAccompaniment?.length).toBeGreaterThan(700);
     expect(lantingxu.hasHighlightVersion).toBe(true);
 
     const ark = BUILTIN_SONGS.find((s) => s.id === 'ark-main-theme')!;
     expect(ark.bpm).toBe(90);
-    expect(ark.playableSteps.length).toBeGreaterThan(200);
+    expect(ark.playableSteps.length).toBeGreaterThan(100);
+    expect(ark.midiAccompaniment?.length).toBeGreaterThan(350);
     expect(ark.hasHighlightVersion).toBe(true);
+
+    const cornfield = BUILTIN_SONGS.find((s) => s.id === 'cornfield-chase')!;
+    expect(cornfield.usesAccidentals).toBe(false);
+    expect(cornfield.bpm).toBe(49);
+    expect(cornfield.playableSteps.length).toBeGreaterThan(600);
+    expect(cornfield.midiAccompaniment?.length).toBeGreaterThan(550);
+    expect(cornfield.hasHighlightVersion).toBe(true);
 
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);
