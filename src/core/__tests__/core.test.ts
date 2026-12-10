@@ -53,11 +53,12 @@ describe('notes & zero-scroll auto-window framing', () => {
 });
 
 describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
-  it('parses all 24 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
+  it('parses all 26 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
     const ids = BUILTIN_SONGS.map((s) => s.id);
     expect(ids).toEqual([
       'sunny-day',
       'blue-and-white-porcelain',
+      'lantingxu',
       'young-and-beautiful',
       'the-truth-that-you-leave',
       'still-dre',
@@ -68,6 +69,7 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'date-your-name',
       'nandemonaiya',
       'outer-wilds',
+      'ark-main-theme',
       'auld-lang-syne',
       'canon-variation',
       'moonlight-sonata',
@@ -81,13 +83,13 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'amazing-grace',
       'scarborough-fair',
     ]);
-    expect(BUILTIN_SONGS.length).toBe(24);
+    expect(BUILTIN_SONGS.length).toBe(26);
 
     const easyCount = BUILTIN_SONGS.filter((s) => s.difficulty === '简单').length;
     const mediumCount = BUILTIN_SONGS.filter((s) => s.difficulty === '中等').length;
     const hardCount = BUILTIN_SONGS.filter((s) => s.difficulty === '困难').length;
     expect(easyCount).toBe(11);
-    expect(mediumCount).toBe(7);
+    expect(mediumCount).toBe(9);
     expect(hardCount).toBe(6);
 
     const stillDre = BUILTIN_SONGS.find((s) => s.id === 'still-dre')!;
@@ -100,6 +102,16 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
     expect(outerWilds.bpm).toBe(182);
     expect(outerWilds.playableSteps.length).toBeGreaterThan(100);
     expect(outerWilds.difficulty).toBe('简单');
+
+    const lantingxu = BUILTIN_SONGS.find((s) => s.id === 'lantingxu')!;
+    expect(lantingxu.bpm).toBe(76);
+    expect(lantingxu.playableSteps.length).toBeGreaterThan(400);
+    expect(lantingxu.hasHighlightVersion).toBe(true);
+
+    const ark = BUILTIN_SONGS.find((s) => s.id === 'ark-main-theme')!;
+    expect(ark.bpm).toBe(90);
+    expect(ark.playableSteps.length).toBeGreaterThan(200);
+    expect(ark.hasHighlightVersion).toBe(true);
 
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);

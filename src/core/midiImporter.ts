@@ -1,4 +1,4 @@
-import type { AccompanimentEvent } from './chords';
+import { generateMeasureAccompaniment, type AccompanimentEvent } from './chords';
 import { formatJianpuPlain, isBlackKey, midiToJianpu } from './notes';
 import type { ScoreMeasure, ScoreNote, Song } from './scoreParser';
 
@@ -112,6 +112,47 @@ export function computeBestBeginnerTranspose(midis: number[]): number {
     }
   }
   return bestShift;
+}
+
+const CHORD_CANDIDATES: { symbol: string; root: number; third: number; fifth: number; diatonic: boolean }[] = (() => {
+  const names = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const diatonicSet = new Set(['C', 'Dm', 'Em', 'F', 'G', 'Am']);
+  const list: { symbol: string; root: number; third: number; fifth: number; diatonic: boolean }[] = [];
+  for (let r = 0; r < 12; r++) {
+    const maj = names[r];
+    list.push({ symbol: maj, root: r, third: (r + 4) % 12, fifth: (r + 7) % 12, diatonic: diatonicSet.has(maj) });
+    const min = `${names[r]}m`;
+    list.push({ symbol: min, root: r, third: (r + 3) % 12, fifth: (r + 7) % 12, diatonic: diatonicSet.has(min) });
+  }
+  return list;
+})();
+
+function inferMeasureChordSymbol(notes: ScoreNote[]): string | null {
+  if (notes.length === 0) return null;
+  let bestSymbol = 'C';
+  let bestScore = -Infinity;
+
+  for (const cand of CHORD_CANDIDATES) {
+    let score = cand.diatonic ? 0.18 : 0;
+    for (const n of notes) {
+      if (n.isRest || n.midis.length === 0) continue;
+      const beatOff = n.beatOffset ?? 0;
+      const beatBonus = beatOff < 0.08 ? 1.45 : beatOff % 1 < 0.08 ? 1.15 : 1;
+      const weight = Math.max(0.25, n.duration) * beatBonus;
+      for (const midi of n.midis) {
+        const pc = ((midi % 12) + 12) % 12;
+        if (pc === cand.root) score += weight * 1.4;
+        else if (pc === cand.third) score += weight * 1.1;
+        else if (pc === cand.fifth) score += weight * 1.0;
+        else score -= weight * 0.35;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestSymbol = cand.symbol;
+    }
+  }
+  return bestSymbol;
 }
 
 /**
@@ -509,8 +550,10 @@ export function parseMidiArrayBuffer(
       };
     });
 
-    // Build transposed original left-hand accompaniment events (soft velocity so lead shines)
-    const midiAccompaniment: AccompanimentEvent[] = rawAccompanimentNotes
+    // Build transposed original left-hand accompaniment events (soft velocity so lead shines).
+    // For single-track melody MIDIs with no secondary track, automatically infer warm per-measure
+    // left-hand piano chords so every song still sounds lush and complete!
+    let midiAccompaniment: AccompanimentEvent[] = rawAccompanimentNotes
       .filter((n) => n.startSec >= firstStartSec - 0.1)
       .map((n) => ({
         midis: [Math.max(36, Math.min(72, n.midi + totalShift))],
@@ -519,6 +562,28 @@ export function parseMidiArrayBuffer(
         velocity: 0.36,
       }))
       .sort((a, b) => a.startSec - b.startSec);
+
+    const hasOriginalAcc = midiAccompaniment.length > 0;
+    if (!hasOriginalAcc) {
+      const beatSec = 60 / Math.max(40, originalBpm);
+      const inferredEvents: AccompanimentEvent[] = [];
+      for (const m of measures) {
+        if (m.notes.length === 0) continue;
+        const chordSym = inferMeasureChordSymbol(m.notes);
+        if (!chordSym) continue;
+        m.chords = [chordSym];
+        const firstNote = m.notes[0];
+        const barStartSec = Math.max(
+          0,
+          (firstNote.exactStartSec ?? m.index * beatsPerBar * beatSec) -
+            (firstNote.beatOffset ?? 0) * beatSec,
+        );
+        inferredEvents.push(
+          ...generateMeasureAccompaniment([chordSym], barStartSec, beatsPerBar, beatSec, 'ballad', originalBpm),
+        );
+      }
+      midiAccompaniment = inferredEvents.sort((a, b) => a.startSec - b.startSec);
+    }
 
     // Auto-mark a ~50s high-density climax highlight window for long imported MIDI files (> 75s)
     const totalSongSec =
@@ -552,7 +617,11 @@ export function parseMidiArrayBuffer(
       totalShift === 0
         ? '保持原调'
         : `已智能移调 ${totalShift > 0 ? `+${totalShift}` : totalShift} 半音（减少黑键）`;
-    const accLabel = midiAccompaniment.length > 0 ? '含原版左手伴奏轨' : '单轨主旋律';
+    const accLabel = hasOriginalAcc
+      ? '含原版左手伴奏轨'
+      : midiAccompaniment.length > 0
+        ? '已自动配左手钢琴和弦伴奏'
+        : '单轨主旋律';
 
     const song: Song = {
       id: `midi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
