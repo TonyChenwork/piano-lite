@@ -53,7 +53,7 @@ describe('notes & zero-scroll auto-window framing', () => {
 });
 
 describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
-  it('parses all 23 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
+  it('parses all 24 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
     const ids = BUILTIN_SONGS.map((s) => s.id);
     expect(ids).toEqual([
       'sunny-day',
@@ -67,6 +67,7 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'chihiro-waltz',
       'date-your-name',
       'nandemonaiya',
+      'outer-wilds',
       'auld-lang-syne',
       'canon-variation',
       'moonlight-sonata',
@@ -80,12 +81,12 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'amazing-grace',
       'scarborough-fair',
     ]);
-    expect(BUILTIN_SONGS.length).toBe(23);
+    expect(BUILTIN_SONGS.length).toBe(24);
 
     const easyCount = BUILTIN_SONGS.filter((s) => s.difficulty === '简单').length;
     const mediumCount = BUILTIN_SONGS.filter((s) => s.difficulty === '中等').length;
     const hardCount = BUILTIN_SONGS.filter((s) => s.difficulty === '困难').length;
-    expect(easyCount).toBe(10);
+    expect(easyCount).toBe(11);
     expect(mediumCount).toBe(7);
     expect(hardCount).toBe(6);
 
@@ -93,6 +94,12 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
     expect(stillDre.usesAccidentals).toBe(false);
     expect(stillDre.bpm).toBe(92);
     expect(stillDre.playableSteps.length).toBeGreaterThan(400);
+
+    const outerWilds = BUILTIN_SONGS.find((s) => s.id === 'outer-wilds')!;
+    expect(outerWilds.usesAccidentals).toBe(false);
+    expect(outerWilds.bpm).toBe(182);
+    expect(outerWilds.playableSteps.length).toBeGreaterThan(100);
+    expect(outerWilds.difficulty).toBe('简单');
 
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);
