@@ -1152,20 +1152,85 @@ export class PianoLiteApp {
         }
       }
     });
+
+    // Lock mobile viewport against accidental double-tap zoom (even on key gaps / iOS Safari / WeChat)
+    // and accidental 2-finger pinch zoom while playing chords, without blocking normal scrolling or taps.
+    let lastTouchEndMs = 0;
+    document.addEventListener(
+      'touchend',
+      (e) => {
+        const target = e.target as HTMLElement | null;
+        if (!target) return;
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        const now = Date.now();
+        if (target.closest('.piano-tray')) {
+          // Piano keys use Pointer Events (never click), so preventing touchend default here
+          // kills iOS/WeChat double-tap zoom on key gaps & bezel with zero impact on playing!
+          e.preventDefault();
+          lastTouchEndMs = now;
+          return;
+        }
+        const isInteractiveControl = Boolean(
+          target.closest('button, a, label, [data-step], [data-select-song], [data-action]'),
+        );
+        if (!isInteractiveControl && now - lastTouchEndMs < 320) {
+          e.preventDefault();
+        }
+        lastTouchEndMs = now;
+      },
+      { passive: false },
+    );
+
+    const blockGestureZoom = (e: Event) => e.preventDefault();
+    document.addEventListener('gesturestart', blockGestureZoom, { passive: false });
+    document.addEventListener('gesturechange', blockGestureZoom, { passive: false });
   }
 
   private findMidiAtClientPoint(x: number, y: number): number | null {
     const el = document.elementFromPoint(x, y) as HTMLElement | null;
     const keyEl = el?.closest<HTMLElement>('.piano-key');
-    if (!keyEl) return null;
-    if (keyEl.classList.contains('locked')) return null;
-    const midiStr = keyEl.dataset.midi;
-    return midiStr ? Number(midiStr) : null;
+    if (keyEl) {
+      if (keyEl.classList.contains('locked')) return null;
+      const midiStr = keyEl.dataset.midi;
+      return midiStr ? Number(midiStr) : null;
+    }
+
+    // If the touch lands on the tiny 2px–5px gap between white keys inside `.piano-surface`,
+    // snap smoothly to the horizontally closest white key so there are zero dead gaps!
+    const surface = this.pianoSurfaceEl;
+    if (!surface) return null;
+    const sRect = surface.getBoundingClientRect();
+    if (x >= sRect.left && x <= sRect.right && y >= sRect.top && y <= sRect.bottom) {
+      let bestMidi: number | null = null;
+      let bestDist = Infinity;
+      for (const [midi, kEl] of this.keyElements) {
+        if (!kEl.classList.contains('white') || kEl.classList.contains('locked')) continue;
+        const r = kEl.getBoundingClientRect();
+        const centerX = (r.left + r.right) / 2;
+        const dist = Math.abs(x - centerX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestMidi = midi;
+        }
+      }
+      return bestMidi;
+    }
+    return null;
   }
 
   private bindPianoSurfaceEvents(): void {
     const surface = this.pianoSurfaceEl;
     if (!surface) return;
+
+    const tray = surface.closest<HTMLElement>('.piano-tray');
+    if (tray) {
+      tray.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+      });
+      tray.addEventListener('dblclick', (e) => e.preventDefault());
+      tray.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
 
     surface.addEventListener('pointerdown', (e) => {
       e.preventDefault();
