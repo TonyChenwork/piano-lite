@@ -367,10 +367,10 @@ export class PianoLiteApp {
   }
 
   private advanceStepWithAccompaniment(): void {
-    // Trigger warm left-hand piano accompaniment in Casual & Guided modes!
+    // Trigger full Demo-identical left-hand piano accompaniment across ALL 29 songs (MIDI + text)!
     if (this.prefs.accompanimentEnabled) {
-      if (this.currentSong.midiAccompaniment && this.currentSong.midiAccompaniment.length > 0) {
-        this.triggerMidiAccompanimentForStep(this.currentStepIndex);
+      if (this.currentTimeline.accompanimentEvents.length > 0) {
+        this.triggerTimelineAccompanimentForStep(this.currentStepIndex);
       } else {
         const mIdx = this.findMeasureIndexForStep(this.currentStepIndex);
         if (mIdx >= 0 && mIdx !== this.lastAccompaniedMeasureIdx) {
@@ -409,34 +409,34 @@ export class PianoLiteApp {
   }
 
   /**
-   * For dual-track MIDI songs, pressing each melody key plays the full authentic left-hand piano
-   * accompaniment across the entire sustained duration of this step (up to 10s, matching Demo!),
-   * and immediately cancels any unplayed future accompaniment if the player moves on early!
+   * Unified interactive left-hand accompaniment slicer for ALL songs (both MIDI & text, Full & Highlight):
+   * - Plays EVERY accompaniment note belonging to this step's full inter-note duration (up to 25s,
+   *   covering even Moonlight Sonata's 6.5s passages and Canon's 13.4s interlude with zero silent cutoff!)
+   * - Cancels unplayed future accompaniment immediately if the user presses the next key early!
    */
-  private triggerMidiAccompanimentForStep(stepIndex: number): void {
-    const acc = this.currentSong.midiAccompaniment;
+  private triggerTimelineAccompanimentForStep(stepIndex: number): void {
+    const acc = this.currentTimeline.accompanimentEvents;
     if (!acc || acc.length === 0) return;
-    const step = this.currentSong.playableSteps[stepIndex];
-    if (!step || typeof step.exactStartSec !== 'number') return;
+    const curEv = this.currentTimeline.events[stepIndex];
+    if (!curEv) return;
 
     const now = this.audio.getCurrentTime();
     if (now <= 0) return;
 
     this.audio.cancelPendingAccompaniment();
 
-    const nextStep = this.currentSong.playableSteps[stepIndex + 1];
-    const windowStart = step.exactStartSec - 0.045;
-    const rawEnd =
-      nextStep && typeof nextStep.exactStartSec === 'number'
-        ? nextStep.exactStartSec - 0.045
-        : step.exactStartSec + Math.max(2.5, step.exactDurationSec ?? 2.5);
-    const windowEnd = Math.min(rawEnd, step.exactStartSec + 10.0);
+    const nextEv = this.currentTimeline.events[stepIndex + 1];
+    const windowStart = curEv.startSec - 0.045;
+    const rawEnd = nextEv
+      ? nextEv.startSec - 0.045
+      : Math.max(curEv.startSec + curEv.durationSec + 0.5, this.currentTimeline.totalDurationSec + 0.2);
+    const windowEnd = Math.min(rawEnd, curEv.startSec + 25.0);
     const speed = this.prefs.tempoMultiplier;
 
     for (const ev of acc) {
       if (ev.startSec < windowStart) continue;
       if (ev.startSec >= windowEnd) break;
-      const relDelay = Math.max(0, (ev.startSec - step.exactStartSec) / speed);
+      const relDelay = Math.max(0, (ev.startSec - curEv.startSec) / speed);
       const dur = Math.max(0.1, ev.durationSec / speed);
       for (const m of ev.midis) {
         this.audio.scheduleNote(m, now + relDelay, dur, ev.velocity, true);

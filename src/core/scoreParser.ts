@@ -684,17 +684,24 @@ export function getSongVersionView(song: Song, version: SongVersion): Song {
   if (hasExactMidi) {
     let cumulativeShift = 0;
     let prevOrigEnd: number | null = null;
+    let prevBarIndex: number | null = null;
     for (const m of selectedMeasures) {
       const exactNotes = m.notes.filter((n) => typeof n.exactStartSec === 'number');
-      if (exactNotes.length === 0) continue;
+      if (exactNotes.length === 0) {
+        // Keep empty continuation bars contiguous inside highlight windows without collapsing their sustain time!
+        if (prevBarIndex !== null && m.index === prevBarIndex + 1) {
+          prevBarIndex = m.index;
+        }
+        continue;
+      }
       const barStart = exactNotes[0].exactStartSec!;
       const lastN = exactNotes[exactNotes.length - 1];
       const barEnd = lastN.exactStartSec! + (lastN.exactDurationSec ?? 0.5);
 
       if (prevOrigEnd === null) {
         cumulativeShift = barStart;
-      } else if (barStart - prevOrigEnd > 4.0) {
-        // Skipped section detected: collapse gap down to a natural 1.0s musical breath
+      } else if (prevBarIndex !== null && m.index > prevBarIndex + 1 && barStart - prevOrigEnd > 4.0) {
+        // Only collapse non-contiguous skipped sections; never collapse real sustained notes inside a highlight!
         cumulativeShift += barStart - prevOrigEnd - 1.0;
       }
 
@@ -709,6 +716,7 @@ export function getSongVersionView(song: Song, version: SongVersion): Song {
         });
       }
       prevOrigEnd = barEnd;
+      prevBarIndex = m.index;
     }
   }
 

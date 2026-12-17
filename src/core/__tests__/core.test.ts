@@ -149,6 +149,26 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
     expect(lightOfHumanity.midiAccompaniment?.length).toBeGreaterThan(240);
     expect(lightOfHumanity.hasHighlightVersion).toBe(true);
 
+    // Full-library audit: ZERO accompaniment events dropped under the 25s interactive slice window
+    // (covers Moonlight Sonata 6.46s & Canon 13.38s interludes), and full-bar bass sustain > 3.0s!
+    const moon = BUILTIN_SONGS.find((s) => s.id === 'moonlight-sonata')!;
+    expect(moon.midiAccompaniment?.some((a) => a.durationSec > 3.0)).toBe(true);
+    for (const song of BUILTIN_SONGS) {
+      const views = song.hasHighlightVersion ? ['full', 'highlight'] as const : ['full'] as const;
+      for (const ver of views) {
+        const view = getSongVersionView(song, ver);
+        const tl = buildSongTimeline(view);
+        for (let i = 0; i < tl.events.length - 1; i++) {
+          const cur = tl.events[i];
+          const next = tl.events[i + 1];
+          const dropped = tl.accompanimentEvents.filter(
+            (a) => a.startSec >= cur.startSec + 25.0 && a.startSec < next.startSec - 0.045,
+          ).length;
+          expect(dropped, `${song.id}[${ver}] step ${i} dropped acc`).toBe(0);
+        }
+      }
+    }
+
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);
       expect(song.subtitle?.trim().length, `${song.id} subtitle`).toBeGreaterThan(0);

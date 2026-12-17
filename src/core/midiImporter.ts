@@ -536,8 +536,8 @@ export function parseMidiArrayBuffer(
     }
 
     const nonEmptyBars = [...measuresMap.keys()].sort((a, b) => a - b);
-    // Preserve up to 2 consecutive intermediate continuation bars between melody onsets so
-    // cross-bar long notes (e.g. an 8-beat sustained 5) show their true visual sustain span!
+    // Preserve up to 4 consecutive intermediate continuation bars between melody onsets so
+    // cross-bar long notes and interludes (e.g. Take Me Higher 8-beat 5, Canon 4-bar interlude) show truthfully!
     const orderedBarKeys: number[] = [];
     for (let k = 0; k < nonEmptyBars.length; k++) {
       const b0 = nonEmptyBars[k];
@@ -545,7 +545,7 @@ export function parseMidiArrayBuffer(
       if (k + 1 < nonEmptyBars.length) {
         const b1 = nonEmptyBars[k + 1];
         const emptyGap = b1 - b0 - 1;
-        const keepEmpty = Math.min(2, emptyGap);
+        const keepEmpty = Math.min(4, emptyGap);
         for (let e = 1; e <= keepEmpty; e++) {
           orderedBarKeys.push(b0 + e);
         }
@@ -620,7 +620,7 @@ export function parseMidiArrayBuffer(
       .map((n) => ({
         midis: [Math.max(36, Math.min(72, n.midi + totalShift))],
         startSec: Math.max(0, n.startSec - firstStartSec),
-        durationSec: Math.min(2.4, n.durationSec),
+        durationSec: Math.min(5.0, n.durationSec),
         velocity: 0.36,
       }))
       .sort((a, b) => a.startSec - b.startSec);
