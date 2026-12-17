@@ -281,7 +281,7 @@ export class PianoLiteApp {
         const ev = this.currentTimeline.events[this.currentStepIndex];
         const speed = Math.max(0.25, this.prefs.tempoMultiplier);
         if (ev) {
-          targetDurationSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
+          targetDurationSec = Math.max(0.24, Math.min(6.0, ev.durationSec / speed));
         }
         shouldAdvanceCasual = true;
       }
@@ -299,7 +299,7 @@ export class PianoLiteApp {
           const ev = this.currentTimeline.events[this.currentStepIndex];
           const speed = Math.max(0.25, this.prefs.tempoMultiplier);
           if (ev) {
-            targetDurationSec = Math.max(0.24, Math.min(2.4, ev.durationSec / speed));
+            targetDurationSec = Math.max(0.24, Math.min(6.0, ev.durationSec / speed));
           }
         }
       }
@@ -402,15 +402,16 @@ export class PianoLiteApp {
     if (roll.length === 0) return;
     const now = this.audio.getCurrentTime();
     if (now <= 0) return;
+    this.audio.cancelPendingAccompaniment();
     for (const item of roll) {
-      this.audio.scheduleNote(item.midi, now + item.delaySec, item.durationSec, item.velocity);
+      this.audio.scheduleNote(item.midi, now + item.delaySec, item.durationSec, item.velocity, true);
     }
   }
 
   /**
-   * For dual-track MIDI songs (including 4:18 immersive transcriptions & 虫虫钢琴 .mid imports),
-   * pressing each guided melody key automatically plays the authentic original left-hand piano
-   * accompaniment notes that belong to this step's time slice!
+   * For dual-track MIDI songs, pressing each melody key plays the full authentic left-hand piano
+   * accompaniment across the entire sustained duration of this step (up to 10s, matching Demo!),
+   * and immediately cancels any unplayed future accompaniment if the player moves on early!
    */
   private triggerMidiAccompanimentForStep(stepIndex: number): void {
     const acc = this.currentSong.midiAccompaniment;
@@ -421,13 +422,15 @@ export class PianoLiteApp {
     const now = this.audio.getCurrentTime();
     if (now <= 0) return;
 
+    this.audio.cancelPendingAccompaniment();
+
     const nextStep = this.currentSong.playableSteps[stepIndex + 1];
     const windowStart = step.exactStartSec - 0.045;
     const rawEnd =
       nextStep && typeof nextStep.exactStartSec === 'number'
         ? nextStep.exactStartSec - 0.045
-        : step.exactStartSec + 1.8;
-    const windowEnd = Math.min(rawEnd, step.exactStartSec + 2.2);
+        : step.exactStartSec + Math.max(2.5, step.exactDurationSec ?? 2.5);
+    const windowEnd = Math.min(rawEnd, step.exactStartSec + 10.0);
     const speed = this.prefs.tempoMultiplier;
 
     for (const ev of acc) {
@@ -436,7 +439,7 @@ export class PianoLiteApp {
       const relDelay = Math.max(0, (ev.startSec - step.exactStartSec) / speed);
       const dur = Math.max(0.1, ev.durationSec / speed);
       for (const m of ev.midis) {
-        this.audio.scheduleNote(m, now + relDelay, dur, ev.velocity);
+        this.audio.scheduleNote(m, now + relDelay, dur, ev.velocity, true);
       }
     }
   }
@@ -1401,6 +1404,15 @@ export class PianoLiteApp {
           })
           .join('');
 
+        const tailPct =
+          measure.sustainTailBeats && measure.sustainTailBeats > 0
+            ? Math.max(4, Math.min(99, (measure.sustainTailBeats / totalBeats) * 100))
+            : 0;
+        const sustainTailHtml =
+          tailPct > 0
+            ? `<span class="tie-tail-pill" style="left:0%; width:${tailPct.toFixed(2)}%;" title="上一小节长音延续">—</span>`
+            : '';
+
         const compactBarW = Math.round(Math.max(totalBeats * 62, playable.length * 26 + 16));
 
         return `
@@ -1408,6 +1420,7 @@ export class PianoLiteApp {
             <div class="measure-track ${hasLyrics ? 'with-lyrics' : ''}">
               ${chordBadge}
               <span class="measure-bar-num">${measure.index + 1}</span>
+              ${sustainTailHtml}
               ${notesHtml}
             </div>
           </div>
@@ -1457,9 +1470,10 @@ export class PianoLiteApp {
 
     return `
       <span
-        class="note-token timeline-pill ${isLong ? 'is-long' : ''}"
+        class="note-token timeline-pill ${isLong ? 'is-long' : ''} ${note.tiesForward ? 'is-tied-out' : ''}"
         data-step="${note.stepIndex}"
         style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%;"
+        ${note.tiesForward ? 'title="长音延续至下一小节"' : ''}
       >
         <span class="note-token-top">${inner}</span>
       </span>

@@ -489,6 +489,7 @@ export function parseMidiArrayBuffer(
 
     // Build ScoreMeasures preserving EXACT MIDI timestamps for 1× playback!
     const measuresMap = new Map<number, ScoreNote[]>();
+    const stepRelEndTick = new Map<number, number>();
     const playableSteps: ScoreNote[] = [];
 
     let minMidi = Infinity;
@@ -506,6 +507,7 @@ export function parseMidiArrayBuffer(
       if (isBlackKey(finalMidi)) blackKeyCount += 1;
 
       const relTick = mNote.startTick - firstStartTick;
+      const relEndTick = Math.max(relTick + 1, mNote.endTick - firstStartTick);
       const barIndex = Math.max(0, Math.floor(relTick / ticksPerBar));
       const beatOffsetInBar = Math.max(
         0,
@@ -526,15 +528,57 @@ export function parseMidiArrayBuffer(
         exactDurationSec: mNote.durationSec,
       };
 
+      stepRelEndTick.set(step.stepIndex, relEndTick);
       playableSteps.push(step);
       const list = measuresMap.get(barIndex) ?? [];
       list.push(step);
       measuresMap.set(barIndex, list);
     }
 
-    const sortedBarIndices = [...measuresMap.keys()].sort((a, b) => a - b);
-    const measures: ScoreMeasure[] = sortedBarIndices.map((barKey, idx) => {
-      const notes = measuresMap.get(barKey)!;
+    const nonEmptyBars = [...measuresMap.keys()].sort((a, b) => a - b);
+    // Preserve up to 2 consecutive intermediate continuation bars between melody onsets so
+    // cross-bar long notes (e.g. an 8-beat sustained 5) show their true visual sustain span!
+    const orderedBarKeys: number[] = [];
+    for (let k = 0; k < nonEmptyBars.length; k++) {
+      const b0 = nonEmptyBars[k];
+      orderedBarKeys.push(b0);
+      if (k + 1 < nonEmptyBars.length) {
+        const b1 = nonEmptyBars[k + 1];
+        const emptyGap = b1 - b0 - 1;
+        const keepEmpty = Math.min(2, emptyGap);
+        for (let e = 1; e <= keepEmpty; e++) {
+          orderedBarKeys.push(b0 + e);
+        }
+      }
+    }
+    if (nonEmptyBars.length > 0 && playableSteps.length > 0) {
+      const lastBarKey = nonEmptyBars[nonEmptyBars.length - 1];
+      const lastStepEndTick = stepRelEndTick.get(playableSteps[playableSteps.length - 1].stepIndex) ?? 0;
+      if (lastStepEndTick > (lastBarKey + 1) * ticksPerBar + ticksPerQuarter * 0.25) {
+        orderedBarKeys.push(lastBarKey + 1);
+      }
+    }
+
+    let activeSustainNote: ScoreNote | null = null;
+    let activeSustainEndTick = 0;
+
+    const measures: ScoreMeasure[] = orderedBarKeys.map((barKey, idx) => {
+      const notes = measuresMap.get(barKey) ?? [];
+      const barStartTick = barKey * ticksPerBar;
+      const barEndTick = (barKey + 1) * ticksPerBar;
+
+      let sustainTailBeats: number | undefined;
+      if (activeSustainNote && activeSustainEndTick > barStartTick + ticksPerQuarter * 0.2) {
+        activeSustainNote.tiesForward = true;
+        const firstNoteBeat = notes.length > 0 ? (notes[0].beatOffset ?? 0) : beatsPerBar;
+        const rawTailBeats = (activeSustainEndTick - barStartTick) / ticksPerQuarter;
+        const clampedTail =
+          firstNoteBeat > 0.12 ? Math.min(beatsPerBar, rawTailBeats, firstNoteBeat - 0.04) : 0;
+        if (clampedTail >= 0.22) {
+          sustainTailBeats = clampedTail;
+        }
+      }
+
       // Clamp each note's visualBeats so adjacent capsules never collide while preserving true hold/pause proportions
       for (let i = 0; i < notes.length; i++) {
         const cur = notes[i];
@@ -543,10 +587,28 @@ export function parseMidiArrayBuffer(
         const maxAvailable = Math.max(0.18, nextStart - start - 0.04);
         cur.visualBeats = Math.max(0.18, Math.min(cur.visualBeats ?? cur.duration, maxAvailable));
       }
+
+      if (notes.length > 0) {
+        const lastNote = notes[notes.length - 1];
+        const endTick = stepRelEndTick.get(lastNote.stepIndex) ?? 0;
+        if (endTick > barEndTick + ticksPerQuarter * 0.2) {
+          lastNote.tiesForward = true;
+          activeSustainNote = lastNote;
+          activeSustainEndTick = endTick;
+        } else {
+          activeSustainNote = null;
+          activeSustainEndTick = 0;
+        }
+      } else if (activeSustainEndTick <= barEndTick + ticksPerQuarter * 0.2) {
+        activeSustainNote = null;
+        activeSustainEndTick = 0;
+      }
+
       return {
         index: idx,
         totalBeats: beatsPerBar,
         notes,
+        ...(sustainTailBeats ? { sustainTailBeats } : {}),
       };
     });
 

@@ -89,19 +89,29 @@ export function resolvePlayheadFromAnchors(
     return { measureIndex: a.measureIndex, leftPct: Math.max(0.5, Math.min(99.5, leftPct)) };
   }
 
-  // Smooth cross-bar handoff proportional to remaining distance in bar A vs leading gap in bar B
+  // Smooth cross-bar handoff at constant visual velocity, including intermediate continuation bars!
+  const skippedBars = Math.max(0, b.measureIndex - a.measureIndex - 1);
   const distA = Math.max(4, 100 - a.leftPct);
   const distB = Math.max(2, b.leftPct);
-  const splitRel = gap * (distA / (distA + distB));
+  const totalDist = distA + skippedBars * 100 + distB;
+  const travel = (rel / gap) * totalDist;
 
-  if (rel < splitRel) {
-    const frac = rel / Math.max(0.001, splitRel);
-    const leftPct = a.leftPct + frac * (99.5 - a.leftPct);
+  if (travel <= distA) {
+    const leftPct = a.leftPct + travel;
     return { measureIndex: a.measureIndex, leftPct: Math.max(0.5, Math.min(99.5, leftPct)) };
   }
 
-  const frac = (rel - splitRel) / Math.max(0.001, gap - splitRel);
-  const leftPct = 0.5 + frac * Math.max(0, b.leftPct - 0.5);
+  if (skippedBars > 0 && travel < distA + skippedBars * 100) {
+    const midTravel = travel - distA;
+    const midOffset = Math.min(skippedBars - 1, Math.floor(midTravel / 100));
+    const leftPct = midTravel - midOffset * 100;
+    return {
+      measureIndex: a.measureIndex + 1 + midOffset,
+      leftPct: Math.max(0.5, Math.min(99.5, leftPct)),
+    };
+  }
+
+  const leftPct = travel - distA - skippedBars * 100;
   return { measureIndex: b.measureIndex, leftPct: Math.max(0.5, Math.min(99.5, leftPct)) };
 }
 

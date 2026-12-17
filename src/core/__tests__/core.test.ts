@@ -130,6 +130,18 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
     expect(takeMeHigher.playableSteps.length).toBeGreaterThan(150);
     expect(takeMeHigher.midiAccompaniment?.length).toBeGreaterThan(400);
     expect(takeMeHigher.hasHighlightVersion).toBe(true);
+    // Cross-bar 8-beat sustained '5' (step#28) preserves continuation bar & sustainTailBeats!
+    expect(takeMeHigher.playableSteps[28].tiesForward).toBe(true);
+    expect(takeMeHigher.measures.some((m) => (m.sustainTailBeats ?? 0) >= 3.5)).toBe(true);
+    const tmhTl = buildSongTimeline(takeMeHigher);
+    const anchor28 = tmhTl.noteAnchors[28];
+    const anchor29 = tmhTl.noteAnchors[29];
+    expect(anchor29.measureIndex).toBeGreaterThan(anchor28.measureIndex + 1);
+    const midPosTiga = resolvePlayheadFromAnchors(
+      tmhTl.noteAnchors,
+      (anchor28.startSec + anchor29.startSec) / 2,
+    );
+    expect(midPosTiga?.measureIndex).toBe(anchor28.measureIndex + 1);
 
     const lightOfHumanity = BUILTIN_SONGS.find((s) => s.id === 'light-of-humanity')!;
     expect(lightOfHumanity.bpm).toBe(78);

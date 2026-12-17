@@ -33,6 +33,8 @@ export interface ScoreNote {
   beatOffset?: number;
   /** Visual duration span in beats inside its measure (capped so adjacent pills never overlap) */
   visualBeats?: number;
+  /** True when this sustained note continues ringing past the right edge of its measure */
+  tiesForward?: boolean;
   /** Optional millisecond-exact start time in seconds at 1× (preserved from .mid imports) */
   exactStartSec?: number;
   /** Optional millisecond-exact sounding duration in seconds at 1× (preserved from .mid imports) */
@@ -52,6 +54,8 @@ export interface ScoreMeasure {
   chords?: string[];
   /** Whether this measure is included in the song's abridged Highlight ("精简版") version */
   inHighlight?: boolean;
+  /** Beats (> 0) that the previous measure's tied/sustained melody note continues ringing into this measure */
+  sustainTailBeats?: number;
 }
 
 export interface RhythmReport {
