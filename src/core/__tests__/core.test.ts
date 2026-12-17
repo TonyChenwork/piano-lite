@@ -53,7 +53,7 @@ describe('notes & zero-scroll auto-window framing', () => {
 });
 
 describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
-  it('parses all 27 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
+  it('parses all 29 curated built-in songs cleanly with 简单/中等/困难 tiers, descriptions, and valid ranges', () => {
     const ids = BUILTIN_SONGS.map((s) => s.id);
     expect(ids).toEqual([
       'sunny-day',
@@ -71,6 +71,8 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'outer-wilds',
       'ark-main-theme',
       'cornfield-chase',
+      'take-me-higher',
+      'light-of-humanity',
       'auld-lang-syne',
       'canon-variation',
       'moonlight-sonata',
@@ -84,13 +86,13 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
       'amazing-grace',
       'scarborough-fair',
     ]);
-    expect(BUILTIN_SONGS.length).toBe(27);
+    expect(BUILTIN_SONGS.length).toBe(29);
 
     const easyCount = BUILTIN_SONGS.filter((s) => s.difficulty === '简单').length;
     const mediumCount = BUILTIN_SONGS.filter((s) => s.difficulty === '中等').length;
     const hardCount = BUILTIN_SONGS.filter((s) => s.difficulty === '困难').length;
     expect(easyCount).toBe(11);
-    expect(mediumCount).toBe(9);
+    expect(mediumCount).toBe(11);
     expect(hardCount).toBe(7);
 
     const stillDre = BUILTIN_SONGS.find((s) => s.id === 'still-dre')!;
@@ -122,6 +124,18 @@ describe('scoreParser — forgiving Jianpu syntax & round-trip', () => {
     expect(cornfield.playableSteps.length).toBeGreaterThan(600);
     expect(cornfield.midiAccompaniment?.length).toBeGreaterThan(550);
     expect(cornfield.hasHighlightVersion).toBe(true);
+
+    const takeMeHigher = BUILTIN_SONGS.find((s) => s.id === 'take-me-higher')!;
+    expect(takeMeHigher.bpm).toBe(86);
+    expect(takeMeHigher.playableSteps.length).toBeGreaterThan(150);
+    expect(takeMeHigher.midiAccompaniment?.length).toBeGreaterThan(400);
+    expect(takeMeHigher.hasHighlightVersion).toBe(true);
+
+    const lightOfHumanity = BUILTIN_SONGS.find((s) => s.id === 'light-of-humanity')!;
+    expect(lightOfHumanity.bpm).toBe(78);
+    expect(lightOfHumanity.playableSteps.length).toBeGreaterThan(130);
+    expect(lightOfHumanity.midiAccompaniment?.length).toBeGreaterThan(240);
+    expect(lightOfHumanity.hasHighlightVersion).toBe(true);
 
     for (const song of BUILTIN_SONGS) {
       expect(song.playableSteps.length).toBeGreaterThan(20);
