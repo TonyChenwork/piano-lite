@@ -22,6 +22,19 @@ import {
 } from '../scoreParser';
 import { BUILTIN_SONGS } from '../songs';
 import { renderJianpuHTML } from '../../ui/jianpuRender';
+import {
+  applyDriftBounceImpulse,
+  applyDriftDeposit,
+  computeSnowflakeCount,
+  createInitialDriftBins,
+  edgeEnvelope,
+  evaluateSnowmanAdvance,
+  pushDriftSnow,
+  SNOWMAN_STAGE1_THRESHOLD,
+  SNOWMAN_STAGE2_THRESHOLD,
+  stepDriftSpring,
+  stepMusicalSway,
+} from '../../ui/snowOverlay';
 
 describe('notes & zero-scroll auto-window framing', () => {
   it('converts Jianpu degrees and MIDI pitches accurately', () => {
@@ -500,9 +513,65 @@ describe('Original-speed 1× rhythm conservation, MIDI import & Tap Tempo', () =
       expect(resolved?.measureIndex).toBe(a.measureIndex);
       expect(resolved?.leftPct).toBeCloseTo(Math.max(0.5, a.leftPct), 2);
     }
-    // Verify default playMode is casual (随心), keyboard layout is simple7, realistic ±0.22s tail-snap release
+    // Verify default playMode is casual (随心), keyboard layout is simple7, winter theme defaults ON
     expect(DEFAULT_PREFS.playMode).toBe('casual');
     expect(DEFAULT_PREFS.keyboardLayout).toBe('simple7');
+    expect(DEFAULT_PREFS.winterThemeEnabled).toBe(true);
+    expect(computeSnowflakeCount(1280, 800)).toBeGreaterThanOrEqual(39);
+    expect(computeSnowflakeCount(1280, 800)).toBeLessThanOrEqual(82);
+    expect(computeSnowflakeCount(390, 844)).toBeGreaterThanOrEqual(39);
+
+    // Snowdrift physics: sculpted undulating hills & valleys, 28px cap, interactive pushing & spring bounce
+    expect(edgeEnvelope(0)).toBe(0);
+    expect(edgeEnvelope(1)).toBe(0);
+    expect(edgeEnvelope(0.5)).toBeCloseTo(1, 4);
+    const drift = createInitialDriftBins(64, 28);
+    expect(drift[0]).toBe(0);
+    expect(drift[63]).toBe(0);
+    const centerSlice = Array.from(drift.slice(8, 56));
+    const minHill = Math.min(...centerSlice);
+    const maxHill = Math.max(...centerSlice);
+    expect(minHill).toBeGreaterThan(5);
+    expect(maxHill).toBeLessThanOrEqual(28);
+    expect(maxHill - minHill).toBeGreaterThan(5);
+    const beforeDep = drift[32];
+    applyDriftDeposit(drift, 0.5, 6, 28);
+    expect(drift[32]).toBeGreaterThan(beforeDep);
+    expect(drift[32]).toBeLessThanOrEqual(28);
+    // Interactive rightward snow-pushing moves snow and delivers volume into the right snowman zone
+    const pushRes = pushDriftSnow(drift, 0.68, 0.92, 28);
+    expect(pushRes.movedAmount).toBeGreaterThan(5);
+    expect(pushRes.deliveredToRightZone).toBeGreaterThan(2);
+
+    // Strictly gesture-gated 2-swipe staging: one continuous drag NEVER skips from 0 straight to 2!
+    expect(evaluateSnowmanAdvance(0, SNOWMAN_STAGE1_THRESHOLD, false)).toBe(1);
+    expect(evaluateSnowmanAdvance(1, SNOWMAN_STAGE2_THRESHOLD + 50, true)).toBeNull();
+    expect(evaluateSnowmanAdvance(1, SNOWMAN_STAGE2_THRESHOLD, false)).toBe(2);
+
+    // Continuous smooth musical pendulum sway ramps gently while playing and eases back to 0 when stopped
+    let sway = stepMusicalSway(0, 0, true, 0.05);
+    for (let i = 0; i < 20; i++) {
+      sway = stepMusicalSway(sway.phase, sway.envelope, true, 0.05);
+    }
+    expect(sway.envelope).toBeGreaterThan(0.8);
+    expect(sway.phase).toBeGreaterThan(2.0);
+    for (let i = 0; i < 80; i++) {
+      sway = stepMusicalSway(sway.phase, sway.envelope, false, 0.05);
+    }
+    expect(sway.envelope).toBeLessThan(0.05);
+    // Elastic spring bounce hops upward on key press and settles back WITHOUT reducing snow height!
+    const bounceOff = new Float32Array(64);
+    const bounceVel = new Float32Array(64);
+    const snowHeightBefore = drift[32];
+    applyDriftBounceImpulse(bounceVel, 0.45, 0.55, 1);
+    expect(bounceVel[32]).toBeGreaterThan(20);
+    stepDriftSpring(bounceOff, bounceVel, 0.03);
+    expect(bounceOff[32]).toBeGreaterThan(0.5);
+    expect(drift[32]).toBe(snowHeightBefore);
+    for (let s = 0; s < 80; s++) {
+      stepDriftSpring(bounceOff, bounceVel, 0.02);
+    }
+    expect(Math.abs(bounceOff[32])).toBeLessThan(0.2);
 
     // Tail Snap Window (±0.22s): genuine short tap stays short; release within final 0.22s smoothly snaps to targetEnd
     expect(computeReleaseStartTime(0.4, 1.7, 0.22)).toBeCloseTo(0.4, 4);

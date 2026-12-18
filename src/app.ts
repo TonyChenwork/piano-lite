@@ -52,6 +52,7 @@ import {
 } from './core/storage';
 import { ICONS } from './ui/icons';
 import { renderJianpuHTML } from './ui/jianpuRender';
+import { WinterSnowOverlay } from './ui/snowOverlay';
 
 type ActiveModal = null | 'songs' | 'import' | 'settings' | 'help';
 
@@ -91,8 +92,9 @@ export class PianoLiteApp {
   private playheadMeasureIdx = -1;
   private guidedGlideRafId: number | null = null;
 
-  // Tap Tempo calibration
+  // Tap Tempo calibration & winter ambient overlay
   private tapMeter = new TapTempoMeter();
+  private snowOverlay = new WinterSnowOverlay();
 
   // Modal & UI state
   private activeModal: ActiveModal = null;
@@ -153,6 +155,8 @@ export class PianoLiteApp {
     this.pcKeyCtrl.setCasualMode(this.prefs.playMode === 'casual');
 
     this.bindGlobalEvents();
+    this.snowOverlay.setEnabled(this.prefs.winterThemeEnabled);
+    this.syncWinterBodyClass();
     this.render();
 
     if (this.prefs.playMode === 'casual') {
@@ -179,6 +183,10 @@ export class PianoLiteApp {
       15,
       this.manualShiftSteps,
     );
+  }
+
+  private syncWinterBodyClass(): void {
+    document.body.classList.toggle('winter-theme', this.prefs.winterThemeEnabled);
   }
 
   private savePrefs(): void {
@@ -235,6 +243,18 @@ export class PianoLiteApp {
     this.keyVisualRefCount.clear();
     for (const el of this.keyElements.values()) {
       el.classList.remove('active');
+    }
+  }
+
+  private shakeSnowAboveKeys(displayMidis: number[], intensity = 1): void {
+    if (!this.prefs.winterThemeEnabled) return;
+    for (const dm of displayMidis) {
+      const el = this.keyElements.get(dm);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) {
+        this.snowOverlay.disturbAtRect(r.left, r.width, intensity);
+      }
     }
   }
 
@@ -321,6 +341,11 @@ export class PianoLiteApp {
       this.audio.noteOn(m, velocity, targetDurationSec);
     }
     this.retainVisualKeys(visualKeyMidis);
+    const snowTargetMidis =
+      visualKeyMidis.length > 0
+        ? visualKeyMidis
+        : [...new Set(soundMidis.map((m) => this.toDisplayKeyMidi(m)))];
+    this.shakeSnowAboveKeys(snowTargetMidis, 1);
 
     if (shouldAdvanceCasual) {
       this.advanceStepWithAccompaniment();
@@ -826,6 +851,8 @@ export class PianoLiteApp {
     this.pcKeyCtrl.setCasualMode(this.prefs.playMode === 'casual');
     this.clearAllActiveNoteSessions();
     this.audio.setSustain(this.prefs.sustainEnabled);
+    this.snowOverlay.setEnabled(this.prefs.winterThemeEnabled);
+    this.syncWinterBodyClass();
     this.currentSong = getSongVersionView(this.masterSong, this.prefs.songVersion);
     this.refreshCurrentTimeline();
     this.keyboardWindow = this.buildWindowForCurrentSong();
@@ -886,6 +913,7 @@ export class PianoLiteApp {
   private stopDemo(): void {
     this.scheduler.stop();
     this.clearDemoVisuals();
+    this.snowOverlay.setMusicPlaying(false);
     if (this.demoState !== 'idle') {
       this.demoState = 'idle';
       this.updateDemoControlsUI();
@@ -903,11 +931,14 @@ export class PianoLiteApp {
       this.scrollTokenIntoScoreView(el);
     }
 
+    const demoSnowMidis: number[] = [];
     for (const midi of ev.midis) {
       const displayMidi = this.toDisplayKeyMidi(midi);
       this.keyElements.get(displayMidi)?.classList.add('demo-active');
       this.demoActiveMidis.add(displayMidi);
+      demoSnowMidis.push(displayMidi);
     }
+    this.shakeSnowAboveKeys(demoSnowMidis, 0.7);
   }
 
   private clearDemoVisuals(): void {
@@ -953,6 +984,7 @@ export class PianoLiteApp {
   }
 
   private updateDemoControlsUI(): void {
+    this.snowOverlay.setMusicPlaying(this.demoState === 'playing');
     const group = this.root.querySelector<HTMLElement>('[data-role="demo-controls"]');
     if (!group) return;
     group.innerHTML = this.renderDemoControlsHTML();
@@ -1267,7 +1299,8 @@ export class PianoLiteApp {
     this.root.innerHTML = `
       <header class="topbar">
         <div class="topbar-left">
-          <button class="song-trigger" data-action="open-songs" title="切换曲目">
+          <button class="song-trigger ${this.prefs.winterThemeEnabled ? 'has-santa-hat' : ''}" data-action="open-songs" title="切换曲目">
+            ${this.prefs.winterThemeEnabled ? `<span class="santa-hat-badge" aria-hidden="true">${ICONS.santaHat}</span>` : ''}
             <span class="audio-dot ${this.audioState}" data-role="audio-dot"></span>
             <span class="song-trigger-title">${this.escapeHtml(this.currentSong.title)}</span>
             <span class="song-badge ${this.getDifficultyClass(this.currentSong.difficulty)}">${this.escapeHtml(this.getDifficultyLabel(this.currentSong.difficulty))}</span>
@@ -1380,6 +1413,14 @@ export class PianoLiteApp {
         </section>
 
         <section class="piano-tray" aria-label="钢琴键盘">
+          ${
+            this.prefs.winterThemeEnabled
+              ? `<span class="piano-frost-corner frost-tl" aria-hidden="true">${ICONS.frostCornerTL}</span>
+                 <span class="piano-frost-corner frost-tr" aria-hidden="true">${ICONS.frostCornerTR}</span>
+                 <span class="piano-frost-corner frost-bl" aria-hidden="true">${ICONS.frostCornerBL}</span>
+                 <span class="piano-frost-corner frost-br" aria-hidden="true">${ICONS.frostCornerBR}</span>`
+              : ''
+          }
           <div class="piano-surface" data-role="piano-surface">
             ${this.renderPianoKeysHTML()}
           </div>
@@ -1402,6 +1443,7 @@ export class PianoLiteApp {
     this.bindPianoSurfaceEvents();
     this.bindUiClicks();
     this.updateAudioDot();
+    this.snowOverlay.refreshGround();
 
     if (this.isStepMode()) {
       this.updateGuidedVisuals(-1, true);
@@ -2061,6 +2103,17 @@ export class PianoLiteApp {
                   <span class="apple-slider"></span>
                 </label>
               </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">冬日飘雪与节日彩蛋</div>
+                  <div class="setting-desc">开启轻柔飘雪积雪动画与曲目栏圣诞帽点缀</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" data-toggle="winterThemeEnabled" ${this.prefs.winterThemeEnabled ? 'checked' : ''} />
+                  <span class="apple-slider"></span>
+                </label>
+              </div>
             </div>
 
             <div class="setting-group">
@@ -2446,10 +2499,14 @@ export class PianoLiteApp {
           | 'sustainEnabled'
           | 'accompanimentEnabled'
           | 'metronomeEnabled'
-          | 'showPcHints';
+          | 'showPcHints'
+          | 'winterThemeEnabled';
         this.prefs[key] = input.checked;
         if (key === 'sustainEnabled') {
           this.audio.setSustain(input.checked);
+        } else if (key === 'winterThemeEnabled') {
+          this.snowOverlay.setEnabled(input.checked);
+          this.syncWinterBodyClass();
         }
         this.savePrefs();
         this.render();

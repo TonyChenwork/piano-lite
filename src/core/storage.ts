@@ -17,6 +17,7 @@ export interface UserPreferences {
   sustainEnabled: boolean;
   accompanimentEnabled: boolean;
   metronomeEnabled: boolean;
+  winterThemeEnabled: boolean;
   tempoMultiplier: number;
   selectedSongId: string;
   /** Per-song calibrated 1× BPM overrides saved via Tap Tempo or fine-tuning */
@@ -53,6 +54,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   sustainEnabled: true,
   accompanimentEnabled: true,
   metronomeEnabled: false,
+  winterThemeEnabled: true,
   tempoMultiplier: 1,
   selectedSongId: 'ode-to-joy',
   bpmOverrides: {},

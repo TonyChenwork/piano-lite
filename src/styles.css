@@ -54,6 +54,30 @@ body {
   overscroll-behavior: none;
 }
 
+/* Keep the classic spotless Apple #F5F5F7 backdrop so winter snow feels crisp and luminous (never muddy) */
+body.winter-theme .piano-tray {
+  border-color: rgba(114, 162, 214, 0.24);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.92), var(--shadow-sm);
+}
+
+/* Delicate top-rim micro-frost sheen on white keys (keeps key bodies pure ivory white) */
+body.winter-theme .piano-key.white::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  background: linear-gradient(
+    180deg,
+    rgba(210, 235, 255, 0.56) 0%,
+    rgba(235, 247, 255, 0.22) 55%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
+  pointer-events: none;
+}
+
 #app {
   width: 100%;
   height: 100%;
@@ -102,6 +126,8 @@ body {
 }
 
 .song-trigger {
+  position: relative;
+  overflow: visible;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -117,6 +143,38 @@ body {
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+/* Festive minimalist Santa hat perched playfully on the song pill corner */
+.santa-hat-badge {
+  position: absolute;
+  top: -5px;
+  left: -9px;
+  width: 28px;
+  height: 24px;
+  transform: rotate(-16deg);
+  pointer-events: none;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 3.5px rgba(168, 16, 24, 0.26));
+}
+
+.santa-hat-badge svg {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+/* Full-screen translucent winter snow + piano-rim snowdrift overlay (never blocks taps or modals) */
+.snow-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 25;
 }
 
 .song-trigger:hover {
@@ -1114,6 +1172,51 @@ body {
   flex-direction: column;
   touch-action: none;
   position: relative;
+  overflow: hidden;
+}
+
+/* Asymmetric frosted ice-crack corners clinging softly to the 4 outer corners of `.piano-tray` */
+.piano-frost-corner {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+  display: block;
+  opacity: 0.94;
+  filter: drop-shadow(0 1px 1.5px rgba(72, 118, 168, 0.14));
+}
+
+.piano-frost-corner svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.piano-frost-corner.frost-tl {
+  top: 0;
+  left: 0;
+  width: 76px;
+  height: 62px;
+}
+
+.piano-frost-corner.frost-tr {
+  top: 0;
+  right: 0;
+  width: 64px;
+  height: 52px;
+}
+
+.piano-frost-corner.frost-bl {
+  bottom: 0;
+  left: 0;
+  width: 58px;
+  height: 46px;
+}
+
+.piano-frost-corner.frost-br {
+  bottom: 0;
+  right: 0;
+  width: 48px;
+  height: 38px;
 }
 
 .piano-surface {
@@ -2141,6 +2244,29 @@ body {
     gap: 6px;
     max-width: 170px;
   }
+  .santa-hat-badge {
+    top: -2.5px;
+    left: -5px;
+    width: 19px;
+    height: 16px;
+    transform: rotate(-14deg);
+  }
+  .piano-frost-corner.frost-tl {
+    width: 54px;
+    height: 44px;
+  }
+  .piano-frost-corner.frost-tr {
+    width: 46px;
+    height: 38px;
+  }
+  .piano-frost-corner.frost-bl {
+    width: 42px;
+    height: 34px;
+  }
+  .piano-frost-corner.frost-br {
+    width: 34px;
+    height: 28px;
+  }
   .song-badge {
     display: none;
   }
@@ -2386,6 +2512,97 @@ body {
 }
 
 @media (max-width: 640px) and (min-height: 481px) {
+  /* Spacious 2-row Apple mobile portrait header so buttons never crowd or overlap */
+  .topbar {
+    height: auto;
+    min-height: 0;
+    padding: 12px 12px 8px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    column-gap: 8px;
+  }
+  .topbar-left {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .topbar-right {
+    grid-column: 2;
+    grid-row: 1;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .topbar-center {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+  }
+  .topbar-center .segmented {
+    width: 100%;
+    display: flex;
+  }
+  .topbar-center .segmented-btn {
+    flex: 1;
+    height: 29px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+  .song-trigger {
+    max-width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    gap: 6px;
+    font-size: 13.5px;
+  }
+  .santa-hat-badge {
+    top: -6px;
+    left: -8px;
+    width: 25px;
+    height: 21px;
+    transform: rotate(-16deg);
+  }
+  .piano-frost-corner.frost-tl {
+    width: 60px;
+    height: 49px;
+  }
+  .piano-frost-corner.frost-tr {
+    width: 52px;
+    height: 42px;
+  }
+  .piano-frost-corner.frost-bl {
+    width: 46px;
+    height: 37px;
+  }
+  .piano-frost-corner.frost-br {
+    width: 38px;
+    height: 30px;
+  }
+  .song-badge {
+    display: none;
+  }
+  .pill-btn {
+    height: 32px;
+    padding: 0 9px;
+    font-size: 12.5px;
+    gap: 4px;
+  }
+  .pill-btn.demo-btn {
+    padding: 0 11px;
+  }
+  .icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+  .icon-btn svg,
+  .pill-btn svg,
+  .song-trigger svg {
+    width: 16px;
+    height: 16px;
+  }
+  .workspace {
+    padding: 8px 10px 10px;
+    gap: 8px;
+  }
   .score-header {
     flex-wrap: wrap;
     padding: 8px 12px;
