@@ -54,28 +54,45 @@ body {
   overscroll-behavior: none;
 }
 
-/* Keep the classic spotless Apple #F5F5F7 backdrop so winter snow feels crisp and luminous (never muddy) */
+/* Minimalist Literary Winter Material: spotless #F5F5F7 canvas + glacier-frosted bezel + pure ivory keys */
 body.winter-theme .piano-tray {
-  border-color: rgba(114, 162, 214, 0.24);
-  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.92), var(--shadow-sm);
+  background: linear-gradient(180deg, #ebf2fa 0%, #e1ebf6 55%, #dae5f2 100%);
+  border-color: rgba(128, 174, 224, 0.34);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+    0 6px 20px rgba(72, 118, 172, 0.09),
+    0 1px 3px rgba(72, 118, 172, 0.06);
 }
 
-/* Delicate top-rim micro-frost sheen on white keys (keeps key bodies pure ivory white) */
-body.winter-theme .piano-key.white::after {
+body.winter-theme .piano-surface {
+  background: #d3e0ee;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* Whisper-thin optical cold-glass top catchlight seamlessly connecting the snowbank to spotless ivory keys */
+body.winter-theme .piano-surface::after {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 10px;
+  inset: 0;
+  border-radius: inherit;
   background: linear-gradient(
     180deg,
-    rgba(210, 235, 255, 0.56) 0%,
-    rgba(235, 247, 255, 0.22) 55%,
-    rgba(255, 255, 255, 0) 100%
+    rgba(218, 238, 255, 0.42) 0%,
+    rgba(236, 247, 255, 0.14) 5%,
+    rgba(255, 255, 255, 0) 11%
   );
-  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.72);
   pointer-events: none;
+  z-index: 6;
+}
+
+/* Serene icy-crystal shimmer when pressing keys in winter mode */
+body.winter-theme .piano-key.white.active {
+  background: linear-gradient(180deg, #edf6ff 0%, #dceeff 88%, #cee6ff 100%);
+  box-shadow:
+    inset 0 2px 6px rgba(72, 132, 200, 0.14),
+    inset 0 -1px 0 rgba(0, 122, 255, 0.28);
 }
 
 #app {
@@ -1175,50 +1192,6 @@ body.winter-theme .piano-key.white::after {
   overflow: hidden;
 }
 
-/* Asymmetric frosted ice-crack corners clinging softly to the 4 outer corners of `.piano-tray` */
-.piano-frost-corner {
-  position: absolute;
-  pointer-events: none;
-  z-index: 6;
-  display: block;
-  opacity: 0.94;
-  filter: drop-shadow(0 1px 1.5px rgba(72, 118, 168, 0.14));
-}
-
-.piano-frost-corner svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.piano-frost-corner.frost-tl {
-  top: 0;
-  left: 0;
-  width: 76px;
-  height: 62px;
-}
-
-.piano-frost-corner.frost-tr {
-  top: 0;
-  right: 0;
-  width: 64px;
-  height: 52px;
-}
-
-.piano-frost-corner.frost-bl {
-  bottom: 0;
-  left: 0;
-  width: 58px;
-  height: 46px;
-}
-
-.piano-frost-corner.frost-br {
-  bottom: 0;
-  right: 0;
-  width: 48px;
-  height: 38px;
-}
-
 .piano-surface {
   position: relative;
   flex: 1;
@@ -2251,22 +2224,6 @@ body.winter-theme .piano-key.white::after {
     height: 16px;
     transform: rotate(-14deg);
   }
-  .piano-frost-corner.frost-tl {
-    width: 54px;
-    height: 44px;
-  }
-  .piano-frost-corner.frost-tr {
-    width: 46px;
-    height: 38px;
-  }
-  .piano-frost-corner.frost-bl {
-    width: 42px;
-    height: 34px;
-  }
-  .piano-frost-corner.frost-br {
-    width: 34px;
-    height: 28px;
-  }
   .song-badge {
     display: none;
   }
@@ -2560,22 +2517,6 @@ body.winter-theme .piano-key.white::after {
     width: 25px;
     height: 21px;
     transform: rotate(-16deg);
-  }
-  .piano-frost-corner.frost-tl {
-    width: 60px;
-    height: 49px;
-  }
-  .piano-frost-corner.frost-tr {
-    width: 52px;
-    height: 42px;
-  }
-  .piano-frost-corner.frost-bl {
-    width: 46px;
-    height: 37px;
-  }
-  .piano-frost-corner.frost-br {
-    width: 38px;
-    height: 30px;
   }
   .song-badge {
     display: none;

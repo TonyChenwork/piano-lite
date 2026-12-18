@@ -1413,14 +1413,6 @@ export class PianoLiteApp {
         </section>
 
         <section class="piano-tray" aria-label="钢琴键盘">
-          ${
-            this.prefs.winterThemeEnabled
-              ? `<span class="piano-frost-corner frost-tl" aria-hidden="true">${ICONS.frostCornerTL}</span>
-                 <span class="piano-frost-corner frost-tr" aria-hidden="true">${ICONS.frostCornerTR}</span>
-                 <span class="piano-frost-corner frost-bl" aria-hidden="true">${ICONS.frostCornerBL}</span>
-                 <span class="piano-frost-corner frost-br" aria-hidden="true">${ICONS.frostCornerBR}</span>`
-              : ''
-          }
           <div class="piano-surface" data-role="piano-surface">
             ${this.renderPianoKeysHTML()}
           </div>

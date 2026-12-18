@@ -329,6 +329,7 @@ export class WinterSnowOverlay {
   private dragTotalDist = 0;
   private dragCarrySnow = 0;
   private isHoveringSnow = false;
+  private lastSnowmanInteractMs = 0;
 
   private snowmanStage: SnowmanStage = 0;
   private snowmanCharge = 0;
@@ -353,6 +354,7 @@ export class WinterSnowOverlay {
   private boundPointerMove: (e: PointerEvent) => void;
   private boundPointerUp: (e: PointerEvent) => void;
   private boundTouchMove: (e: TouchEvent) => void;
+  private boundClickCapture: (e: MouseEvent) => void;
 
   constructor() {
     this.boundResize = () => this.handleResize();
@@ -362,6 +364,12 @@ export class WinterSnowOverlay {
     this.boundPointerUp = (e) => this.handlePointerUp(e);
     this.boundTouchMove = (e) => {
       if (this.dragPointerId !== null && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    this.boundClickCapture = (e) => {
+      if (Date.now() - this.lastSnowmanInteractMs < 140) {
+        e.stopPropagation();
         e.preventDefault();
       }
     };
@@ -463,6 +471,7 @@ export class WinterSnowOverlay {
     window.addEventListener('pointerup', this.boundPointerUp);
     window.addEventListener('pointercancel', this.boundPointerUp);
     window.addEventListener('touchmove', this.boundTouchMove, { passive: false });
+    window.addEventListener('click', this.boundClickCapture, { capture: true });
     document.addEventListener('visibilitychange', this.boundVisibility);
 
     this.reducedMotion =
@@ -497,6 +506,7 @@ export class WinterSnowOverlay {
       window.removeEventListener('pointerup', this.boundPointerUp);
       window.removeEventListener('pointercancel', this.boundPointerUp);
       window.removeEventListener('touchmove', this.boundTouchMove);
+      window.removeEventListener('click', this.boundClickCapture, { capture: true });
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.boundVisibility);
@@ -569,7 +579,7 @@ export class WinterSnowOverlay {
     const rHead = 16.0 * scale;
     const cyBase = baseY - rBase * 0.78;
     const cyHead = cyBase - rBase * 0.84 - rHead * 0.74;
-    const topY = this.snowmanStage === 2 ? cyHead - rHead : cyBase - rBase;
+    const topY = this.snowmanStage === 2 ? cyHead - rHead - 18 * scale : cyBase - rBase;
     return { anchorX, baseY, scale, rBase, rHead, cyBase, cyHead, topY };
   }
 
@@ -722,6 +732,7 @@ export class WinterSnowOverlay {
     if (this.dragPointerId === null || e.pointerId !== this.dragPointerId) return;
 
     if (this.dragStartedOnSnowman && this.dragTotalDist < 12 && this.snowmanStage > 0 && this.ground) {
+      this.lastSnowmanInteractMs = Date.now();
       this.pokeSnowman(this.ground);
     }
 
@@ -1226,10 +1237,30 @@ export class WinterSnowOverlay {
       stage1InviteWiggle;
 
     if (this.snowmanStage === 0) {
-      // Unspoken plush 3D visual hint nestled right in the right-side snowbank:
-      // a folded knitted crimson winter scarf + a bright 3D orange carrot with leafy tuft!
-      this.drawFoldedKnitScarf(ctx, m.anchorX - 15 * s, m.baseY - 2 * s, s * 1.15, -0.06 + activeWiggle * 0.7);
-      this.drawRestingCarrot3D(ctx, m.anchorX + 15 * s, m.baseY - 4 * s, s * 1.15, 0.40 + activeWiggle);
+      // Unspoken plush 3D visual hint trio nestled right in the right-side snowbank:
+      // folded knitted crimson scarf + classic velvety black top hat + bright 3D orange carrot!
+      this.drawFoldedKnitScarf(
+        ctx,
+        m.anchorX - 24 * s,
+        m.baseY - 2 * s,
+        s * 1.08,
+        -0.06 + activeWiggle * 0.65,
+      );
+      this.drawRestingTopHat3D(
+        ctx,
+        m.anchorX + 1 * s,
+        m.baseY - 4 * s,
+        m.rHead * 0.94,
+        s * 0.94,
+        -0.14 + activeWiggle * 0.55,
+      );
+      this.drawRestingCarrot3D(
+        ctx,
+        m.anchorX + 24 * s,
+        m.baseY - 4 * s,
+        s * 1.08,
+        0.42 + activeWiggle,
+      );
       return;
     }
 
@@ -1273,20 +1304,28 @@ export class WinterSnowOverlay {
 
     if (this.snowmanStage === 1) {
       ctx.restore();
-      // Waiting folded knit scarf & 3D carrot bob gently beside the base snowball — inviting swipe #2!
+      // Waiting folded knit scarf, resting top hat & 3D carrot bob gently beside the base snowball — inviting swipe #2!
       this.drawFoldedKnitScarf(
         ctx,
-        m.anchorX - m.rBase - 14 * s,
+        m.anchorX - m.rBase - 16 * s,
         m.baseY - 2 * s - stage1InviteBob * 0.7,
-        s * 1.08,
-        -0.10 + activeWiggle * 0.7,
+        s * 1.04,
+        -0.10 + activeWiggle * 0.65,
+      );
+      this.drawRestingTopHat3D(
+        ctx,
+        m.anchorX + m.rBase + 11 * s,
+        m.baseY - 4 * s - stage1InviteBob * 0.85,
+        m.rHead * 0.88,
+        s * 0.88,
+        0.16 + activeWiggle * 0.55,
       );
       this.drawRestingCarrot3D(
         ctx,
-        m.anchorX + m.rBase + 7 * s,
+        m.anchorX - m.rBase + 3 * s,
         m.baseY - 5 * s - stage1InviteBob,
-        s * 1.1,
-        0.54 + activeWiggle,
+        s * 1.04,
+        -0.46 + activeWiggle,
       );
       return;
     }
@@ -1335,6 +1374,148 @@ export class WinterSnowOverlay {
 
     // 3D volumetric bright-orange carrot nose with subtle cheek shadow & specular ridge
     this.drawCarrotNose3D(ctx, m.anchorX + 0.6 * s, m.cyHead + 0.6 * s, s);
+
+    // Classic velvety black Top Hat + crimson silk ribbon + tiny holly sprig perched jauntily on head!
+    this.drawSnowmanTopHat3D(ctx, m.anchorX + 1.0 * s, m.cyHead - m.rHead * 0.76, m.rHead, s);
+
+    ctx.restore();
+  }
+
+  private drawRestingTopHat3D(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    brimY: number,
+    rHead: number,
+    s: number,
+    rot: number,
+  ): void {
+    this.drawSnowmanTopHat3D(ctx, cx, brimY, rHead, s, rot);
+  }
+
+  private drawSnowmanTopHat3D(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    brimY: number,
+    rHead: number,
+    s: number,
+    tiltRad = 0.11,
+  ): void {
+    ctx.save();
+    ctx.translate(cx, brimY);
+    ctx.rotate(tiltRad);
+
+    const brimRx = rHead * 1.16;
+    const brimRy = 3.4 * s;
+    const crownWBottom = rHead * 1.24;
+    const crownWTop = rHead * 1.42;
+    const crownH = 15.2 * s;
+
+    // 1. Soft contact shadow cast onto snowman's snowy forehead right under the brim
+    ctx.fillStyle = 'rgba(84, 134, 194, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(0, 2.2 * s, brimRx * 0.82, 2.6 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Wide curved velvety charcoal-black hat brim
+    ctx.shadowColor = 'rgba(20, 28, 42, 0.24)';
+    ctx.shadowBlur = 4.5;
+    ctx.shadowOffsetY = 1.6;
+    const brimGrad = ctx.createLinearGradient(-brimRx, -brimRy, brimRx, brimRy);
+    brimGrad.addColorStop(0, '#4C5260');
+    brimGrad.addColorStop(0.38, '#282C34');
+    brimGrad.addColorStop(1, '#14161B');
+    ctx.fillStyle = brimGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, brimRx, brimRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // 3. Tapered classic cylindrical top-hat crown (slightly wider at top!)
+    const crownGrad = ctx.createLinearGradient(-crownWTop * 0.5, -crownH, crownWTop * 0.5, 0);
+    crownGrad.addColorStop(0, '#505666');
+    crownGrad.addColorStop(0.28, '#2E323C');
+    crownGrad.addColorStop(0.72, '#1D2027');
+    crownGrad.addColorStop(1, '#121419');
+    ctx.fillStyle = crownGrad;
+    ctx.beginPath();
+    ctx.moveTo(-crownWBottom * 0.5, -0.4 * s);
+    ctx.lineTo(-crownWTop * 0.5, -crownH);
+    ctx.quadraticCurveTo(0, -crownH - 2.4 * s, crownWTop * 0.5, -crownH);
+    ctx.lineTo(crownWBottom * 0.5, -0.4 * s);
+    ctx.quadraticCurveTo(0, 1.4 * s, -crownWBottom * 0.5, -0.4 * s);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle velvety specular sheen along top crown rim
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(0, -crownH, crownWTop * 0.48, 2.1 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Delicate snow dusting perched softly on the upper-left corner of the hat!
+    const snowDustGrad = ctx.createLinearGradient(-crownWTop * 0.42, -crownH - 2.6 * s, 2 * s, -crownH + 1 * s);
+    snowDustGrad.addColorStop(0, '#FFFFFF');
+    snowDustGrad.addColorStop(1, '#E6F2FE');
+    ctx.fillStyle = snowDustGrad;
+    ctx.beginPath();
+    ctx.moveTo(-crownWTop * 0.48, -crownH + 0.6 * s);
+    ctx.quadraticCurveTo(-crownWTop * 0.22, -crownH - 3.6 * s, crownWTop * 0.14, -crownH - 0.8 * s);
+    ctx.quadraticCurveTo(-crownWTop * 0.16, -crownH + 0.6 * s, -crownWTop * 0.48, -crownH + 0.6 * s);
+    ctx.closePath();
+    ctx.fill();
+
+    // 4. Velvety Crimson Silk Hatband echoing the knit scarf & top-left Santa hat!
+    const bandH = 3.9 * s;
+    const bandTopW = crownWBottom + (crownWTop - crownWBottom) * (bandH / crownH);
+    const bandGrad = ctx.createLinearGradient(-bandTopW * 0.5, -bandH, bandTopW * 0.5, 0);
+    bandGrad.addColorStop(0, '#FF4B4B');
+    bandGrad.addColorStop(0.45, '#E02028');
+    bandGrad.addColorStop(1, '#9E1018');
+    ctx.fillStyle = bandGrad;
+    ctx.beginPath();
+    ctx.moveTo(-crownWBottom * 0.5, -0.3 * s);
+    ctx.lineTo(-bandTopW * 0.5, -bandH);
+    ctx.quadraticCurveTo(0, -bandH + 1.4 * s, bandTopW * 0.5, -bandH);
+    ctx.lineTo(crownWBottom * 0.5, -0.3 * s);
+    ctx.quadraticCurveTo(0, 1.3 * s, -crownWBottom * 0.5, -0.3 * s);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle crisp brim front edge highlight
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 0.8 * s;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, brimRx * 0.96, brimRy * 0.88, 0, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+
+    // 5. Tiny crisp Holly Sprig (2 emerald leaves + 2 glossy red berries) tucked into the right hatband!
+    const hx = crownWBottom * 0.34;
+    const hy = -bandH * 0.62;
+    ctx.fillStyle = '#27B850';
+    ctx.beginPath();
+    ctx.ellipse(hx + 2.8 * s, hy - 1.6 * s, 3.6 * s, 1.55 * s, -0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1E9B40';
+    ctx.beginPath();
+    ctx.ellipse(hx + 3.4 * s, hy + 0.8 * s, 3.2 * s, 1.4 * s, 0.32, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Two tiny glossy holly berries with white catchlights
+    const drawBerry = (bx: number, by: number, br: number) => {
+      ctx.fillStyle = '#FF3830';
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.beginPath();
+      ctx.arc(bx - br * 0.3, by - br * 0.32, br * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawBerry(hx + 0.6 * s, hy - 0.4 * s, 1.45 * s);
+    drawBerry(hx + 2.2 * s, hy + 0.8 * s, 1.25 * s);
 
     ctx.restore();
   }
